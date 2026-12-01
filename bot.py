@@ -2,6 +2,8 @@ import discord
 from discord.ext import commands
 import sqlite3
 import random
+import os
+from pathlib import Path
 
 # --- КОНФИГУРАЦИЯ ---
 import os
