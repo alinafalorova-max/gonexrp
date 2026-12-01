@@ -43,7 +43,7 @@ bot = commands.Bot(command_prefix='!', intents=intents, help_command=None)
 
 # --- БАЗА ДАННЫХ ---
 def init_db():
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, balance INTEGER DEFAULT 100)''')
     c.execute('''CREATE TABLE IF NOT EXISTS factions (name TEXT PRIMARY KEY, balance INTEGER DEFAULT 0)''')
     c.execute('''CREATE TABLE IF NOT EXISTS warns (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, mod_id INTEGER, reason TEXT, active BOOLEAN DEFAULT 1)''')
@@ -54,25 +54,25 @@ def init_db():
     conn.commit(); conn.close()
 
 def get_balance(u):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, 100)", (u,))
     c.execute("SELECT balance FROM users WHERE user_id = ?", (u,))
     r = c.fetchone()[0]; conn.commit(); conn.close(); return r
 
 def update_balance(u, a):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, 100)", (u,))
     c.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (a, u))
     conn.commit(); conn.close()
 
 def get_faction_balance(n):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT OR IGNORE INTO factions (name, balance) VALUES (?, 0)", (n,))
     c.execute("SELECT balance FROM factions WHERE name = ?", (n,))
     r = c.fetchone()[0]; conn.commit(); conn.close(); return r
 
 def update_faction_balance(n, a):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT OR IGNORE INTO factions (name, balance) VALUES (?, 0)", (n,))
     c.execute("UPDATE factions SET balance = balance + ? WHERE name = ?", (a, n))
     conn.commit(); conn.close()
@@ -340,7 +340,7 @@ async def cs_add_money_kang(ctx, amount: int):
 @bot.command(name='addcontract_brc')
 @has_role(CURATOR_SYS_ID)
 async def add_contract_brc(ctx, title: str, reward: int):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT INTO contracts (title, reward) VALUES (?, ?)", (title, reward))
     cid = c.lastrowid; conn.commit(); conn.close()
     ch = bot.get_channel(CONTRACT_CHANNEL_ID)
@@ -348,7 +348,7 @@ async def add_contract_brc(ctx, title: str, reward: int):
     emb = discord.Embed(title=f"📄 Контракт #{cid}", description=f"**{title}**\nНаграда: **{reward}$**\nСтатус: 🟢 свободен", color=discord.Color.green())
     emb.set_footer(text=f"Взять: !acceptcontract_brc {cid}")
     msg = await ch.send(embed=emb)
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("UPDATE contracts SET message_id = ? WHERE id = ?", (msg.id, cid)); conn.commit(); conn.close()
     await ctx.send(f"✅ Контракт #{cid} создан в <#{CONTRACT_CHANNEL_ID}>.")
 
@@ -386,7 +386,7 @@ async def cs_remove_leader(ctx, m: discord.Member):
 @bot.command(name='cswars')
 @has_role(CURATOR_SYS_ID)
 async def cs_wars(ctx):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("SELECT leader1, leader2 FROM wars WHERE active = 1"); w = c.fetchall(); conn.close()
     if not w: return await ctx.send("⚔️ Действующих войн нет.")
     lines = []
@@ -398,14 +398,14 @@ async def cs_wars(ctx):
 @bot.command(name='cswar')
 @has_role(CURATOR_SYS_ID)
 async def cs_war(ctx, l1: discord.Member, l2: discord.Member):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT INTO wars (leader1, leader2) VALUES (?, ?)", (l1.id, l2.id)); conn.commit(); conn.close()
     await ctx.send(f"⚔️ Война {l1.mention} ⚔️ {l2.mention} разрешена.")
 
 @bot.command(name='csoffwar')
 @has_role(CURATOR_SYS_ID)
 async def cs_offwar(ctx, l1: discord.Member, l2: discord.Member):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("UPDATE wars SET active = 0 WHERE leader1 = ? AND leader2 = ?", (l1.id, l2.id)); conn.commit(); conn.close()
     await ctx.send(f"🕊️ Война {l1.mention} ⚔️ {l2.mention} запрещена.")
 
@@ -432,7 +432,7 @@ async def cu_rem(ctx, m: discord.Member):
 @bot.command(name='cuwars')
 @has_role(CURATOR_USER_ID)
 async def cu_wars(ctx):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("SELECT leader1, leader2, territory FROM wars WHERE active = 1"); w = c.fetchall(); conn.close()
     if not w: return await ctx.send("⚔️ Действующих войн нет.")
     lines = []
@@ -444,14 +444,14 @@ async def cu_wars(ctx):
 @bot.command(name='cuwar')
 @has_role(CURATOR_USER_ID)
 async def cu_war(ctx, l1: discord.Member, l2: discord.Member, *, territory: str):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT INTO wars (leader1, leader2, territory) VALUES (?, ?, ?)", (l1.id, l2.id, territory)); conn.commit(); conn.close()
     await ctx.send(f"⚔️ Война {l1.mention} ⚔️ {l2.mention} за **{territory}**.")
 
 @bot.command(name='cuoffwar')
 @has_role(CURATOR_USER_ID)
 async def cu_offwar(ctx, l1: discord.Member, l2: discord.Member):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("UPDATE wars SET active = 0 WHERE leader1 = ? AND leader2 = ?", (l1.id, l2.id)); conn.commit(); conn.close()
     await ctx.send(f"🕊️ Война {l1.mention} ⚔️ {l2.mention} запрещена.")
 
@@ -470,7 +470,7 @@ async def ca_rem(ctx, m: discord.Member):
 @has_role(CURATOR_ADMIN_ID)
 async def ca_warn(ctx, member: discord.Member, *, reason: str):
     max_w = 5 if discord.utils.get(member.roles, id=VIP_ROLE_ID) else 3
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT INTO warns (user_id, mod_id, reason) VALUES (?, ?, ?)", (member.id, ctx.author.id, reason))
     conn.commit()
     c.execute("SELECT COUNT(*) FROM warns WHERE user_id = ? AND active = 1", (member.id,))
@@ -489,7 +489,7 @@ async def ca_warn(ctx, member: discord.Member, *, reason: str):
 @bot.command(name='caremwarn')
 @has_role(CURATOR_ADMIN_ID)
 async def ca_remwarn(ctx, member: discord.Member, *, reason: str):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("SELECT id FROM warns WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1", (member.id,))
     row = c.fetchone()
     if not row: conn.close(); return await ctx.send(f"❌ У {member.mention} нет активных варнов.")
@@ -507,7 +507,7 @@ async def ca_listadmin(ctx):
 @has_role(ADMIN_ROLE_ID)
 async def warn_user(ctx, member: discord.Member, *, reason: str):
     max_w = 5 if discord.utils.get(member.roles, id=VIP_ROLE_ID) else 3
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("INSERT INTO warns (user_id, mod_id, reason) VALUES (?, ?, ?)", (member.id, ctx.author.id, reason))
     conn.commit()
     c.execute("SELECT COUNT(*) FROM warns WHERE user_id = ? AND active = 1", (member.id,))
@@ -529,7 +529,7 @@ async def warn_user(ctx, member: discord.Member, *, reason: str):
 @bot.command(name='remwarn')
 @has_role(ADMIN_ROLE_ID)
 async def rem_warn_user(ctx, member: discord.Member, *, reason: str):
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("SELECT id FROM warns WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1", (member.id,))
     row = c.fetchone()
     if not row: conn.close(); return await ctx.send(f"❌ У {member.mention} нет активных варнов.")
@@ -628,7 +628,7 @@ async def kick_brc(ctx, m: discord.Member):
 @bot.command(name='contracts_brc')
 async def contracts_brc(ctx):
     if discord.utils.get(ctx.author.roles, id=ROLE_BRC) is None: return
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("SELECT id, title, reward, taken_by FROM contracts"); rows = c.fetchall(); conn.close()
     if not rows: return await ctx.send("📄 Контрактов нет.")
     lines = [f"`#{i}` **{t}** — {r}$ — {'✅ взят' if tb else '🟢 свободен'}" for i, t, r, tb in rows]
@@ -637,7 +637,7 @@ async def contracts_brc(ctx):
 @bot.command(name='acceptcontract_brc')
 async def acc_brc(ctx, cid: int):
     if discord.utils.get(ctx.author.roles, id=ROLE_BRC) is None: return
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("SELECT taken_by, title, reward, message_id FROM contracts WHERE id = ?", (cid,))
     row = c.fetchone()
     if not row: conn.close(); return await ctx.send("Не найден.")
@@ -820,7 +820,7 @@ class TicketView(discord.ui.View):
     @discord.ui.button(label="📩 Открыть тикет", style=discord.ButtonStyle.primary, custom_id="open_ticket_btn")
     async def open_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
         guild = interaction.guild; user = interaction.user
-        conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+        conn = sqlite3.connect(DB_PATH); c = conn.cursor()
         c.execute("SELECT channel_id FROM tickets WHERE user_id = ? AND status = 'open'", (user.id,))
         ex = c.fetchone()
         if ex:
@@ -841,7 +841,7 @@ class TicketView(discord.ui.View):
             guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
         }
         ch = await guild.create_text_channel(f"ticket-A{num:05d}", category=cat, overwrites=overwrites)
-        conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+        conn = sqlite3.connect(DB_PATH); c = conn.cursor()
         c.execute("INSERT INTO tickets (channel_id, user_id, number, status) VALUES (?, ?, ?, 'open')", (ch.id, user.id, num))
         conn.commit(); conn.close()
         await ch.send(f"{user.mention}\n{TICKET_HELP_TEXT}")
@@ -861,7 +861,7 @@ async def ticket_manager(ctx):
 async def close_ticket(ctx):
     if not has_any_role(ctx.author, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
         return await ctx.send("❌ Нет прав.")
-    conn = sqlite3.connect('gonex.db'); c = conn.cursor()
+    conn = sqlite3.connect(DB_PATH); c = conn.cursor()
     c.execute("SELECT user_id, number FROM tickets WHERE channel_id = ? AND status = 'open'", (ctx.channel.id,))
     row = c.fetchone()
     if not row: conn.close(); return await ctx.send("❌ Это не открытый тикет.")
