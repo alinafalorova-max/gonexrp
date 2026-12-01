@@ -5,13 +5,12 @@ import random
 import os
 from pathlib import Path
 
+# --- КОНФИГУРАЦИЯ ---
+TOKEN = os.getenv('DISCORD_BOT_TOKEN')
+
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "gonex.db"
-
-# --- КОНФИГУРАЦИЯ ---
-import os
-print("TOKEN loaded:", bool(TOKEN))
 
 PROJECT_ROLE_ID = 1278072174548353147
 S_MEMBER_ROLE_ID = 1284968024075665439
