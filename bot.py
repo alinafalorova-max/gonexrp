@@ -5,6 +5,10 @@ import random
 import os
 from pathlib import Path
 
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "gonex.db"
+
 # --- КОНФИГУРАЦИЯ ---
 import os
 print("TOKEN loaded:", bool(TOKEN))
