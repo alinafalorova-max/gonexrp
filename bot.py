@@ -7,7 +7,7 @@ from pathlib import Path
 
 # --- КОНФИГУРАЦИЯ ---
 import os
-TOKEN = os.getenv('DISCORD_BOT_TOKEN')
+print("TOKEN loaded:", bool(TOKEN))
 
 PROJECT_ROLE_ID = 1278072174548353147
 S_MEMBER_ROLE_ID = 1284968024075665439
