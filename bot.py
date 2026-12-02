@@ -131,7 +131,6 @@ def is_project_team():
     async def p(ctx): return has_any_role(ctx.author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
     return commands.check(p)
 
-# Иерархические проверки (проект + S-Member всегда могут)
 def admin_check():
     async def p(ctx): return has_any_role(ctx.author, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
     return commands.check(p)
@@ -180,12 +179,31 @@ async def on_command_error(ctx, error):
 # --- СОБЫТИЯ ---
 @bot.event
 async def on_ready():
-    init_db()
-    bj_init_db()
-    bot.add_view(TicketView())
-    await restore_temp_voices()
-    await bot.change_presence(activity=discord.Game(name="!panel - Все команды | Администратор"))
-    print(f'Бот {bot.user} запущен!')
+    print(f'[READY] {bot.user} запускается...')
+    try:
+        init_db(); bj_init_db()
+        print('[READY] БД OK')
+    except Exception as e:
+        print(f'[READY] БД ошибка: {e}')
+
+    try:
+        bot.add_view(TicketView())
+        bot.add_view(TicketControlView())
+        bot.add_view(VoiceControlView())
+        print('[READY] Views зарегистрированы')
+    except Exception as e:
+        print(f'[READY] Views ошибка: {e}')
+
+    try:
+        await restore_temp_voices()
+        print('[READY] Войсы восстановлены')
+    except Exception as e:
+        print(f'[READY] Войсы ошибка: {e}')
+
+    try:
+        await bot.change_presence(activity=discord.Game(name="!panel - Все команды | Администратор"))
+    except: pass
+    print(f'[READY] Бот {bot.user} запущен!')
 
 @bot.event
 async def on_member_join(member):
@@ -196,7 +214,9 @@ async def on_member_join(member):
 
 async def restore_temp_voices():
     cat = bot.get_channel(VOICE_CATEGORY_ID)
-    if not isinstance(cat, discord.CategoryChannel): return
+    if not isinstance(cat, discord.CategoryChannel):
+        print(f'[VOICE] категория {VOICE_CATEGORY_ID} не найдена или не категория')
+        return
     for vc in cat.voice_channels:
         owner = None
         for target, ow in vc.overwrites.items():
@@ -204,66 +224,79 @@ async def restore_temp_voices():
                 owner = target; break
         if not owner: continue
         temp_voices[vc.id] = owner.id
-        panel_exists = False
+        emb = discord.Embed(title="🎙️ Управление войсом", description="Используйте кнопки ниже.", color=discord.Color.blurple())
+        emb.set_footer(text=f"Владелец: {owner.display_name}")
         try:
-            async for msg in vc.history(limit=15):
-                if msg.author.id == bot.user.id and msg.embeds and msg.embeds[0].title == "🎙️ Управление войсом":
-                    panel_exists = True; break
-        except: pass
-        if not panel_exists:
-            emb = discord.Embed(title="🎙️ Управление войсом", description="Используйте кнопки ниже.", color=discord.Color.blurple())
-            emb.set_footer(text=f"Владелец: {owner.display_name}")
-            try: await vc.send(embed=emb, view=VoiceControlView(vc.id, owner.id))
-            except: pass
+            await vc.send(embed=emb, view=VoiceControlView())
+        except Exception as e:
+            print(f'[VOICE] не удалось отправить панель в {vc.name}: {e}')
 
 @bot.event
 async def on_voice_state_update(member, before, after):
-    if after.channel and after.channel.id == VOICE_TRIGGER_ID:
-        if not has_any_role(member, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            try: await member.send("❌ Для создания собственного войса нужна роль **Whitelist**.")
-            except: pass
+    try:
+        if after.channel and after.channel.id == VOICE_TRIGGER_ID:
+            print(f'[VOICE] {member} зашёл в триггер')
+            if not has_any_role(member, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+                try: await member.send("❌ Для создания собственного войса нужна роль **Whitelist**.")
+                except: pass
+                return
+            guild = member.guild
+            for cid, oid in list(temp_voices.items()):
+                if oid == member.id:
+                    ch = guild.get_channel(cid)
+                    if ch:
+                        try: await member.move_to(ch); return
+                        except: pass
+                    else: temp_voices.pop(cid, None)
+
+            cat_or_ch = guild.get_channel(VOICE_CATEGORY_ID)
+            cat = cat_or_ch if isinstance(cat_or_ch, discord.CategoryChannel) else None
+            if not cat:
+                print(f'[VOICE] ОШИБКА: категория {VOICE_CATEGORY_ID} не найдена!')
+
+            wl_role = guild.get_role(WHITELIST_ROLE_ID)
+            bot_member = guild.get_member(bot.user.id)
+
+            overwrites = {
+                guild.default_role: discord.PermissionOverwrite(view_channel=False, connect=False),
+                member: discord.PermissionOverwrite(view_channel=True, connect=True, send_messages=True, manage_channels=True),
+            }
+            if wl_role: overwrites[wl_role] = discord.PermissionOverwrite(view_channel=True, connect=True, send_messages=True)
+            if bot_member: overwrites[bot_member] = discord.PermissionOverwrite(view_channel=True, connect=True, send_messages=True, manage_channels=True)
+
+            try:
+                vc = await guild.create_voice_channel(f"🔊 {member.display_name}", category=cat, overwrites=overwrites)
+                print(f'[VOICE] создан {vc.name} ({vc.id})')
+            except Exception as e:
+                print(f'[VOICE] ОШИБКА создания: {e}')
+                import traceback; traceback.print_exc(); return
+
+            temp_voices[vc.id] = member.id
+            try: await member.move_to(vc)
+            except Exception as e: print(f'[VOICE] ошибка перемещения: {e}')
+
+            emb = discord.Embed(title="🎙️ Управление войсом", description="Используйте кнопки ниже.", color=discord.Color.blurple())
+            emb.set_footer(text=f"Владелец: {member.display_name}")
+            try: await vc.send(embed=emb, view=VoiceControlView())
+            except Exception as e: print(f'[VOICE] ошибка отправки панели: {e}')
+
+            await bot_log(f"Создан войс {vc.name} ({vc.id}) для {member.mention}")
             return
-        guild = member.guild
-        for cid, oid in list(temp_voices.items()):
-            if oid == member.id:
-                ch = guild.get_channel(cid)
-                if ch:
-                    try: await member.move_to(ch)
-                    except: pass
-                    return
-                else: temp_voices.pop(cid, None)
-        cat_or_ch = guild.get_channel(VOICE_CATEGORY_ID)
-        cat = cat_or_ch if isinstance(cat_or_ch, discord.CategoryChannel) else None
-        wl_role = guild.get_role(WHITELIST_ROLE_ID)
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(view_channel=False, connect=False),
-            member: discord.PermissionOverwrite(view_channel=True, connect=True, send_messages=True, manage_channels=True),
-        }
-        if wl_role: overwrites[wl_role] = discord.PermissionOverwrite(view_channel=True, connect=True, send_messages=True)
-        try:
-            vc = await guild.create_voice_channel(f"🔊 {member.display_name}", category=cat, overwrites=overwrites)
-        except Exception as e:
-            print(f"Ошибка создания войса: {e}"); return
-        temp_voices[vc.id] = member.id
-        try: await member.move_to(vc)
-        except: pass
-        emb = discord.Embed(title="🎙️ Управление войсом", description="Используйте кнопки ниже.", color=discord.Color.blurple())
-        emb.set_footer(text=f"Владелец: {member.display_name}")
-        try: await vc.send(embed=emb, view=VoiceControlView(vc.id, member.id))
-        except: pass
-        await bot_log(f"Создан войс {vc.name} ({vc.id}) для {member.mention}")
-        return
-    if before.channel and before.channel.id in temp_voices:
-        ch_id = before.channel.id
-        await asyncio.sleep(2)
-        try:
-            ch = member.guild.get_channel(ch_id)
-            if ch and len(ch.members) == 0:
-                name = ch.name
-                await ch.delete()
-                temp_voices.pop(ch_id, None)
-                await bot_log(f"Удалён пустой войс {name} ({ch_id})")
-        except: pass
+
+        if before.channel and before.channel.id in temp_voices:
+            ch_id = before.channel.id
+            await asyncio.sleep(2)
+            try:
+                ch = member.guild.get_channel(ch_id)
+                if ch and len(ch.members) == 0:
+                    name = ch.name
+                    await ch.delete()
+                    temp_voices.pop(ch_id, None)
+                    await bot_log(f"Удалён пустой войс {name} ({ch_id})")
+            except: pass
+    except Exception as e:
+        print(f'[VOICE] общая ошибка: {e}')
+        import traceback; traceback.print_exc()
 
 # --- ВОЙС-ПАНЕЛЬ ---
 class VoiceRenameModal(discord.ui.Modal, title="Переименовать войс"):
@@ -325,66 +358,76 @@ class VoiceBanView(discord.ui.View):
         super().__init__(timeout=60); self.add_item(VoiceBanSelect(vc))
 
 class VoiceControlView(discord.ui.View):
-    def __init__(self, vc_id, owner_id):
-        super().__init__(timeout=None); self.vc_id = vc_id; self.owner_id = owner_id
-    def _get_vc(self, interaction): return interaction.guild.get_channel(self.vc_id)
-    async def _check_owner(self, interaction):
-        if interaction.user.id != self.owner_id and not has_any_role(interaction.user, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            await interaction.response.send_message("❌ Только владелец войса.", ephemeral=True); return False
-        return True
-    @discord.ui.button(label="✏️ Название", style=discord.ButtonStyle.primary)
+    """Персистентная — регистрируется через bot.add_view(VoiceControlView()).
+    Владелец берётся из temp_voices по id канала, где нажата кнопка."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def _check(self, interaction):
+        vc = interaction.channel
+        if not isinstance(vc, discord.VoiceChannel):
+            await interaction.response.send_message("❌ Кнопка работает только в голосовом канале.", ephemeral=True)
+            return None
+        owner_id = temp_voices.get(vc.id)
+        if not owner_id:
+            await interaction.response.send_message("❌ Этот войс не управляется ботом.", ephemeral=True)
+            return None
+        if interaction.user.id != owner_id and not has_any_role(interaction.user, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            await interaction.response.send_message("❌ Только владелец войса.", ephemeral=True)
+            return None
+        return vc
+
+    @discord.ui.button(label="✏️ Название", style=discord.ButtonStyle.primary, custom_id="voice_rename")
     async def rename(self, interaction, button):
-        if not await self._check_owner(interaction): return
-        vc = self._get_vc(interaction)
-        if not vc: return await interaction.response.send_message("Канал не найден.", ephemeral=True)
+        vc = await self._check(interaction)
+        if not vc: return
         await interaction.response.send_modal(VoiceRenameModal(vc))
-    @discord.ui.button(label="👢 Выгнать", style=discord.ButtonStyle.secondary)
+
+    @discord.ui.button(label="👢 Выгнать", style=discord.ButtonStyle.secondary, custom_id="voice_kick")
     async def kick(self, interaction, button):
-        if not await self._check_owner(interaction): return
-        vc = self._get_vc(interaction)
-        if not vc: return await interaction.response.send_message("Канал не найден.", ephemeral=True)
+        vc = await self._check(interaction)
+        if not vc: return
         await interaction.response.send_message("Кого выгнать?", view=VoiceKickView(vc), ephemeral=True)
-    @discord.ui.button(label="🚫 Блок", style=discord.ButtonStyle.danger)
+
+    @discord.ui.button(label="🚫 Блок", style=discord.ButtonStyle.danger, custom_id="voice_ban")
     async def ban(self, interaction, button):
-        if not await self._check_owner(interaction): return
-        vc = self._get_vc(interaction)
-        if not vc: return await interaction.response.send_message("Канал не найден.", ephemeral=True)
+        vc = await self._check(interaction)
+        if not vc: return
         await interaction.response.send_message("Кому запретить вход?", view=VoiceBanView(vc), ephemeral=True)
-    @discord.ui.button(label="📝 Описание", style=discord.ButtonStyle.secondary)
+
+    @discord.ui.button(label="📝 Описание", style=discord.ButtonStyle.secondary, custom_id="voice_desc")
     async def desc(self, interaction, button):
-        if not await self._check_owner(interaction): return
-        vc = self._get_vc(interaction)
-        if not vc: return await interaction.response.send_message("Канал не найден.", ephemeral=True)
+        vc = await self._check(interaction)
+        if not vc: return
         await interaction.response.send_modal(VoiceDescModal(vc))
 
 # --- ПАНЕЛЬ ---
 class PanelSelect(discord.ui.Select):
     def __init__(self, author):
         self.author = author
-        options = []
-        options.append(discord.SelectOption(label="👤 Пользователь", value="user", description="Экономика, инфо, игры, войс"))
+        options = [discord.SelectOption(label="👤 Пользователь", value="user", description="Экономика, инфо, игры, войс")]
         if has_any_role(author, [WHITELIST_ROLE_ID, ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="🛡️ Администратор", value="admin", description="Варны, mute, тикеты, clear"))
         if has_any_role(author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            options.append(discord.SelectOption(label="👑 Команда Проекта / S-Member", value="project", description="Управление доступами, кураторами, спец. ролями"))
+            options.append(discord.SelectOption(label="👑 Команда Проекта", value="project", description="Управление доступами"))
         if has_any_role(author, [S_MEMBER_ROLE_ID, PROJECT_ROLE_ID]):
-            options.append(discord.SelectOption(label="💎 S-Member", value="smember", description="smgive + все команды проекта"))
+            options.append(discord.SelectOption(label="💎 S-Member", value="smember", description="smgive + проект"))
         if has_any_role(author, [EVENT_MASTER_ROLE_ID, PROJECT_ROLE_ID]):
             options.append(discord.SelectOption(label="🎉 Event Master", value="evm", description="evmhearing, evmpoll"))
         if has_any_role(author, [CURATOR_SYS_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            options.append(discord.SelectOption(label="⚙️ Куратор системных", value="cs", description="Деньги, лидеры, контракты, войны"))
+            options.append(discord.SelectOption(label="⚙️ Куратор системных", value="cs", description="Казна, лидеры, контракты"))
         if has_any_role(author, [CURATOR_USER_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="🎭 Куратор пользовательских", value="cu", description="Лидеры, замы, войны"))
         if has_any_role(author, [CURATOR_ADMIN_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="🧑‍⚖️ Куратор админов", value="ca", description="Админы, варны"))
         if discord.utils.get(author.roles, id=ROLE_BRC):
-            options.append(discord.SelectOption(label="🐆 Снежные Барсы", value="brc", description="Контракты, казна, invite, kick"))
+            options.append(discord.SelectOption(label="🐆 Снежные Барсы", value="brc", description="Контракты, казна"))
         if discord.utils.get(author.roles, id=ROLE_AS):
             options.append(discord.SelectOption(label="🗡️ Ас-Сайф", value="as", description="Казна, invite, kick"))
         if discord.utils.get(author.roles, id=ROLE_KANG):
             options.append(discord.SelectOption(label="🔥 KANG", value="kang", description="Казна, invite, kick"))
         if discord.utils.get(author.roles, id=USER_FACTION_ROLE_ID):
-            options.append(discord.SelectOption(label="🏴 Пользовательская фракция", value="user_f", description="Казна, invite, kick, roster, name/desc"))
+            options.append(discord.SelectOption(label="🏴 Пользовательская фракция", value="user_f", description="Казна, roster, name/desc"))
         super().__init__(placeholder="Выберите раздел…", min_values=1, max_values=1, options=options)
 
     async def callback(self, interaction: discord.Interaction):
@@ -394,147 +437,53 @@ class PanelSelect(discord.ui.Select):
         texts = {
             "user": (
                 "👤 **Пользователь**\n\n"
-                "**💰 Экономика:**\n"
-                "`!balance` — ваш баланс\n"
-                "`!pay @user 100 Причина` — перевести деньги\n"
-                "`!daily` — бонус +10$ раз в 24ч\n"
-                "`!rich` — топ-10 богатых\n\n"
-                "**ℹ️ Информация:**\n"
-                "`!profile [@user]` — карточка игрока\n"
-                "`!serverinfo` — инфо о сервере\n"
-                "`!ping` — пинг бота\n\n"
-                "**🎮 Игры:**\n"
-                "`!blackjack 50` — блэкджек (1–100$, 5 раз/день)\n"
-                "`!saper` — сапёр 5×5\n\n"
-                "**🎙️ Временный войс:**\n"
-                f"Зайдите в <#{VOICE_TRIGGER_ID}> — бот создаст личный войс с панелью управления.\n"
-                "Кнопки: ✏️ название · 👢 выгнать · 🚫 блок · 📝 описание.\n"
-                "Доступ: Whitelist + владелец. Удаляется автоматически."
+                "**💰 Экономика:**\n`!balance` · `!pay @user 100 Причина` · `!daily` · `!rich`\n\n"
+                "**ℹ️ Инфо:**\n`!profile [@user]` · `!serverinfo` · `!ping`\n\n"
+                "**🎮 Игры:**\n`!blackjack 50` · `!saper`\n\n"
+                "**🎫 Тикеты:**\n`!tickethelp` — инструкция\nОткрытие через панель\n\n"
+                f"**🎙️ Войс:**\nЗайди в <#{VOICE_TRIGGER_ID}> — бот создаст личный войс.\nКнопки: ✏️ название · 👢 выгнать · 🚫 блок · 📝 описание."
             ),
             "admin": (
                 "🛡️ **Администратор**\n\n"
-                "**⚠️ Варны:**\n"
-                "`!warn @user Причина` — выдать варн (3 / 5 с VIP)\n"
-                "`!remwarn @user Причина` — снять последний варн\n"
-                "`!warns` — топ-10 нарушителей\n"
-                "`!history @user` — история варнов\n\n"
-                "**🔇 Модерация:**\n"
-                "`!mute @user 10m Причина` — таймаут (s/m/h/d, до 28д)\n"
-                "`!unmute @user` — снять таймаут\n"
-                "`!clear 20` — удалить 1–100 сообщений\n\n"
-                "**🎫 Тикеты:**\n"
-                "`!ticketmanager` — панель тикетов\n"
-                "`!ticketstats` — статистика\n"
-                "`!closeticket` — закрыть (внутри тикета)\n"
-                "`!deleteticket` — удалить (спец. роль)\n"
-                "`!checkticket` / `!acceptticket @user` / `!deacceptticket` / `!tickethelp`\n\n"
+                "**⚠️ Варны:**\n`!warn @user Причина` · `!remwarn @user Причина` · `!warns` · `!history @user`\n\n"
+                "**🔇 Модерация:**\n`!mute @user 10m Причина` · `!unmute @user` · `!clear 20`\n\n"
+                "**🎫 Тикеты:**\n`!ticketmanager` · `!ticketstats` · `!tickethelp`\n"
+                "`!closeticket` (внутри тикета) · `!deleteticket` (спец. роль)\n"
+                "`!checkticket` · `!acceptticket @user` · `!deacceptticket`\n\n"
                 "**Кнопки в тикете:** ✅ Взять · 🔒 Закрыть · 🔓 Открыть · 🗑️ Удалить"
             ),
             "project": (
-                "👑 **Команда Проекта / S-Member**\n\n"
-                "**📋 Списки:**\n"
-                "`!ocurslist` — кураторы системных\n"
-                "`!oadminlist` — администраторы\n"
-                "`!curlist` — все кураторы\n\n"
-                "**⚙️ Выдача доступов:**\n"
-                "`!oaddcs @user` / `!oremcs @user` — куратор системных\n"
-                "`!oaddcu @user` / `!oremcu @user` — куратор пользовательских\n"
-                "`!oaddca @user` / `!oremca @user` — куратор админов\n"
-                "`!oaddsm @user` / `!oremsm @user` — S-Member\n"
-                "`!oevmgive @user` / `!oevmrem @user` — Event Master\n\n"
-                "**📨 Рассылка:**\n"
-                "`!dmwhitelist` — рассылка в ЛС всем без Whitelist"
+                "👑 **Проект / S-Member**\n\n"
+                "**📋 Списки:**\n`!ocurslist` · `!oadminlist` · `!curlist`\n\n"
+                "**⚙️ Доступы:**\n`!oaddcs/!oremcs @user` · `!oaddcu/!oremcu @user` · `!oaddca/!oremca @user`\n"
+                "`!oaddsm/!oremsm @user` · `!oevmgive/!oevmrem @user`\n\n"
+                "**📨 Рассылка:**\n`!dmwhitelist`"
             ),
-            "smember": (
-                "💎 **S-Member**\n\n"
-                "`!smgive @user 500 Причина` — выдать деньги\n"
-                "Все команды `!o…` (проекта) доступны"
-            ),
-            "evm": (
-                "🎉 **Event Master**\n\n"
-                "`!evmhearing Текст` — слухи по рации (можно с фото)\n"
-                "`!evmpoll Вопрос | Вариант1 | Вариант2` — опрос (2–10 вариантов)"
-            ),
+            "smember": "💎 **S-Member**\n\n`!smgive @user 500 Причина` — выдать деньги\n\nВсе команды проекта `!o…` доступны",
+            "evm": "🎉 **Event Master**\n\n`!evmhearing Текст` — слухи по рации (с фото)\n`!evmpoll Вопрос | Вар1 | Вар2` — опрос",
             "cs": (
                 "⚙️ **Куратор системных**\n\n"
-                "**💰 Казна:**\n"
-                "`!csaddmoney_brc 1000` / `_as` / `_kang` — добавить в казну\n\n"
-                "**👑 Лидеры:**\n"
-                "`!csleaders` — список лидеров\n"
-                "`!csgiveleader_brc @user` / `_as` / `_kang` — выдать лидера\n"
-                "`!csgivedeputy_brc @user` / `_as` / `_kang` — выдать зама\n"
-                "`!csremoveleader @user` — снять лидера/зама/фракцию\n\n"
-                "**📄 Контракты:**\n"
-                "`!addcontract_brc Название 500` — создать контракт\n\n"
-                "**⚔️ Войны:**\n"
-                "`!cswars` — активные войны\n"
-                "`!cswar @leader1 @leader2` — разрешить войну\n"
-                "`!csoffwar @leader1 @leader2` — остановить войну\n\n"
-                "**📊 Статистика:**\n"
-                "`!factionstats` — статы всех фракций"
+                "**💰 Казна:**\n`!csaddmoney_brc 1000` / `_as` / `_kang`\n\n"
+                "**👑 Лидеры:**\n`!csleaders` · `!csgiveleader_brc @user` / `_as` / `_kang`\n"
+                "`!csgivedeputy_brc @user` / `_as` / `_kang` · `!csremoveleader @user`\n\n"
+                "**📄 Контракты:**\n`!addcontract_brc Название 500`\n\n"
+                "**⚔️ Войны:**\n`!cswars` · `!cswar @l1 @l2` · `!csoffwar @l1 @l2`\n\n"
+                "**📊 Стата:**\n`!factionstats`"
             ),
-            "cu": (
-                "🎭 **Куратор пользовательских**\n\n"
-                "`!cugiveleader @user` — выдать лидера\n"
-                "`!cugivezleader @user` — выдать зама\n"
-                "`!curemoveleader-z @user` — снять роли\n\n"
-                "`!cuwars` — активные войны\n"
-                "`!cuwar @leader1 @leader2 Территория` — разрешить войну\n"
-                "`!cuoffwar @leader1 @leader2` — остановить\n\n"
-                "`!factionstats` — статистика фракций"
-            ),
-            "ca": (
-                "🧑‍⚖️ **Куратор админов**\n\n"
-                "`!caaddadmin @user` — выдать админку\n"
-                "`!caremadmin @user` — снять админку\n"
-                "`!calistadmin` — список админов\n\n"
-                "`!cawarn @user Причина` — варн админу\n"
-                "`!caremwarn @user Причина` — снять варн"
-            ),
+            "cu": "🎭 **Куратор пользовательских**\n\n`!cugiveleader @user` · `!cugivezleader @user` · `!curemoveleader-z @user`\n\n`!cuwars` · `!cuwar @l1 @l2 Территория` · `!cuoffwar @l1 @l2`\n\n`!factionstats`",
+            "ca": "🧑‍⚖️ **Куратор админов**\n\n`!caaddadmin @user` · `!caremadmin @user` · `!calistadmin`\n\n`!cawarn @user Причина` · `!caremwarn @user Причина`",
             "brc": (
                 "🐆 **Снежные Барсы**\n\n"
-                "**💼 Всем участникам:**\n"
-                "`!balance_brc` — казна\n"
-                "`!pay_brc 100` — перевести в казну\n"
-                "`!contracts_brc` — список контрактов\n"
-                "`!acceptcontract_brc 1` — взять контракт\n"
-                "`!mp_brc` — события фракции\n\n"
-                "**👑 Лидеру / заму:**\n"
-                "`!take_brc 100` — взять из казны\n"
-                "`!invite_brc @user` — принять\n"
-                "`!kick_brc @user` — исключить\n"
-                "`!mpcreate_brc Текст` — создать событие"
+                "**💼 Всем:**\n`!balance_brc` · `!pay_brc 100` · `!contracts_brc` · `!acceptcontract_brc 1` · `!mp_brc`\n\n"
+                "**👑 Лидер/зам:**\n`!take_brc 100` · `!invite_brc @user` · `!kick_brc @user` · `!mpcreate_brc Текст`"
             ),
-            "as": (
-                "🗡️ **Ас-Сайф**\n\n"
-                "`!balance_as` — казна\n"
-                "`!pay_as 100` — в казну\n"
-                "`!mp_as` — события\n\n"
-                "**Лидер/зам:**\n"
-                "`!take_as 100` · `!invite_as @user` · `!kick_as @user` · `!mpcreate_as Текст`"
-            ),
-            "kang": (
-                "🔥 **KANG**\n\n"
-                "`!balance_kang` — казна\n"
-                "`!pay_kang 100` — в казну\n"
-                "`!mp_kang` — события\n\n"
-                "**Лидер/зам:**\n"
-                "`!take_kang 100` · `!invite_kang @user` · `!kick_kang @user` · `!mpcreate_kang Текст`"
-            ),
+            "as": "🗡️ **Ас-Сайф**\n\n`!balance_as` · `!pay_as 100` · `!mp_as`\n\n**Лидер/зам:**\n`!take_as 100` · `!invite_as @user` · `!kick_as @user` · `!mpcreate_as Текст`",
+            "kang": "🔥 **KANG**\n\n`!balance_kang` · `!pay_kang 100` · `!mp_kang`\n\n**Лидер/зам:**\n`!take_kang 100` · `!invite_kang @user` · `!kick_kang @user` · `!mpcreate_kang Текст`",
             "user_f": (
                 "🏴 **Пользовательская фракция**\n\n"
-                "**💼 Всем участникам:**\n"
-                "`!balance_user` — казна\n"
-                "`!pay_user 100` — в казну\n"
-                "`!faction_info` — инфо о фракции\n"
-                "`!roster` — состав (лидер/зам)\n\n"
-                "**👑 Лидеру / заму:**\n"
-                "`!take_user 100` — снять из казны\n"
-                "`!invite_user @user` — принять в фракцию\n"
-                "`!kick_user @user` — исключить\n\n"
-                "**⭐ Только лидеру:**\n"
-                "`!faction_setname Название` — переименовать (до 60 симв.)\n"
-                "`!faction_setdesc Описание` — изменить описание (до 500 симв.)"
+                "**💼 Всем:**\n`!balance_user` · `!pay_user 100` · `!faction_info` · `!roster`\n\n"
+                "**👑 Лидер/зам:**\n`!take_user 100` · `!invite_user @user` · `!kick_user @user`\n\n"
+                "**⭐ Лидер:**\n`!faction_setname Название` · `!faction_setdesc Описание`"
             ),
         }
         await interaction.response.send_message(texts.get(v, "Нет команд."), ephemeral=True)
@@ -644,21 +593,19 @@ async def mute_cmd(ctx, member: discord.Member, duration: str, *, reason: str = 
     secs = parse_duration(duration)
     if not secs: return await ctx.send("❌ Формат: `10s`, `10m`, `10h`, `10d`.")
     if secs > 28 * 86400: return await ctx.send("❌ Максимум 28 дней.")
-    if secs < 1: return await ctx.send("❌ Слишком мало.")
     try:
         await member.timeout(timedelta(seconds=secs), reason=f"{ctx.author}: {reason}")
     except Exception as ex:
         return await ctx.send(f"❌ Ошибка: {ex}")
     await ctx.send(f"🔇 {member.mention} получил таймаут на **{duration}**.\nПричина: {reason}")
-    await bot_log(f"mute: {ctx.author.mention} → {member.mention} | {duration} | {reason}")
+    await bot_log(f"mute: {ctx.author.mention} → {member.mention} | {duration}")
 
 @bot.command(name='unmute')
 @has_any_of(ADMIN_ROLE_ID, CURATOR_ADMIN_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID)
 async def unmute_cmd(ctx, member: discord.Member):
     try:
-        await member.timeout(None, reason=f"{ctx.author}: снятие таймаута")
+        await member.timeout(None, reason=f"{ctx.author}: снятие")
         await ctx.send(f"🔊 С {member.mention} снят таймаут.")
-        await bot_log(f"unmute: {ctx.author.mention} снял с {member.mention}")
     except Exception as ex:
         await ctx.send(f"❌ Ошибка: {ex}")
 
@@ -700,64 +647,52 @@ async def cur_list(ctx):
 @bot.command(name='oaddcs')
 @is_project_team()
 async def o_add_cs(ctx, m: discord.Member):
-    await m.add_roles(ctx.guild.get_role(CURATOR_SYS_ID))
-    await ctx.send(f"✅ {m.mention} — Куратор системных.")
-    await bot_log(f"oaddcs: {ctx.author.mention} выдал {m.mention}")
+    await m.add_roles(ctx.guild.get_role(CURATOR_SYS_ID)); await ctx.send(f"✅ {m.mention} — Куратор системных.")
 
 @bot.command(name='oremcs')
 @is_project_team()
 async def o_rem_cs(ctx, m: discord.Member):
-    await m.remove_roles(ctx.guild.get_role(CURATOR_SYS_ID))
-    await ctx.send(f"❌ У {m.mention} забран доступ.")
+    await m.remove_roles(ctx.guild.get_role(CURATOR_SYS_ID)); await ctx.send(f"❌ У {m.mention} забран доступ.")
 
 @bot.command(name='oaddcu')
 @is_project_team()
 async def o_add_cu(ctx, m: discord.Member):
-    await m.add_roles(ctx.guild.get_role(CURATOR_USER_ID))
-    await ctx.send(f"✅ {m.mention} — Куратор пользовательских.")
+    await m.add_roles(ctx.guild.get_role(CURATOR_USER_ID)); await ctx.send(f"✅ {m.mention} — Куратор пользовательских.")
 
 @bot.command(name='oremcu')
 @is_project_team()
 async def o_rem_cu(ctx, m: discord.Member):
-    await m.remove_roles(ctx.guild.get_role(CURATOR_USER_ID))
-    await ctx.send(f"❌ У {m.mention} забран доступ.")
+    await m.remove_roles(ctx.guild.get_role(CURATOR_USER_ID)); await ctx.send(f"❌ У {m.mention} забран доступ.")
 
 @bot.command(name='oaddca')
 @is_project_team()
 async def o_add_ca(ctx, m: discord.Member):
-    await m.add_roles(ctx.guild.get_role(CURATOR_ADMIN_ID))
-    await ctx.send(f"✅ {m.mention} — Куратор админов.")
+    await m.add_roles(ctx.guild.get_role(CURATOR_ADMIN_ID)); await ctx.send(f"✅ {m.mention} — Куратор админов.")
 
 @bot.command(name='oremca')
 @is_project_team()
 async def o_rem_ca(ctx, m: discord.Member):
-    await m.remove_roles(ctx.guild.get_role(CURATOR_ADMIN_ID))
-    await ctx.send(f"❌ У {m.mention} забран доступ.")
+    await m.remove_roles(ctx.guild.get_role(CURATOR_ADMIN_ID)); await ctx.send(f"❌ У {m.mention} забран доступ.")
 
 @bot.command(name='oaddsm')
 @is_project_team()
 async def o_add_sm(ctx, m: discord.Member):
-    await m.add_roles(ctx.guild.get_role(S_MEMBER_ROLE_ID))
-    await ctx.send(f"✅ {m.mention} — S-Member.")
-    await bot_log(f"oaddsm: {ctx.author.mention} выдал {m.mention}")
+    await m.add_roles(ctx.guild.get_role(S_MEMBER_ROLE_ID)); await ctx.send(f"✅ {m.mention} — S-Member.")
 
 @bot.command(name='oremsm')
 @is_project_team()
 async def o_rem_sm(ctx, m: discord.Member):
-    await m.remove_roles(ctx.guild.get_role(S_MEMBER_ROLE_ID))
-    await ctx.send(f"❌ У {m.mention} забран S-Member.")
+    await m.remove_roles(ctx.guild.get_role(S_MEMBER_ROLE_ID)); await ctx.send(f"❌ У {m.mention} забран S-Member.")
 
 @bot.command(name='oevmgive')
 @is_project_team()
 async def o_evm_give(ctx, m: discord.Member):
-    await m.add_roles(ctx.guild.get_role(EVENT_MASTER_ROLE_ID))
-    await ctx.send(f"✅ {m.mention} — Event Master.")
+    await m.add_roles(ctx.guild.get_role(EVENT_MASTER_ROLE_ID)); await ctx.send(f"✅ {m.mention} — Event Master.")
 
 @bot.command(name='oevmrem')
 @is_project_team()
 async def o_evm_rem(ctx, m: discord.Member):
-    await m.remove_roles(ctx.guild.get_role(EVENT_MASTER_ROLE_ID))
-    await ctx.send(f"❌ У {m.mention} забран Event Master.")
+    await m.remove_roles(ctx.guild.get_role(EVENT_MASTER_ROLE_ID)); await ctx.send(f"❌ У {m.mention} забран Event Master.")
 
 # --- КУРАТОР СИСТЕМНЫХ ---
 @bot.command(name='csaddmoney_brc')
@@ -787,7 +722,6 @@ async def add_contract_brc(ctx, title: str, reward: int):
     ch = bot.get_channel(CONTRACT_CHANNEL_ID)
     if not ch: return await ctx.send("❌ Канал не найден.")
     emb = discord.Embed(title=f"📄 Контракт #{cid}", description=f"**{title}**\nНаграда: **{reward}$**\nСтатус: 🟢 свободен", color=discord.Color.green())
-    emb.set_footer(text=f"Взять: !acceptcontract_brc {cid}")
     msg = await ch.send(embed=emb)
     conn = db(); c = conn.cursor()
     c.execute("UPDATE contracts SET message_id = ? WHERE id = ?", (msg.id, cid)); conn.commit(); conn.close()
@@ -817,7 +751,6 @@ async def cs_gl_kang(ctx, m: discord.Member):
     await m.add_roles(ctx.guild.get_role(LEADER_SYS_ID), ctx.guild.get_role(ROLE_KANG))
     await ctx.send(f"👑 {m.mention} — Лидер KANG.")
 
-# НОВОЕ: выдача замов
 @bot.command(name='csgivedeputy_brc')
 @curator_sys_check()
 async def cs_gd_brc(ctx, m: discord.Member):
@@ -938,7 +871,6 @@ async def cu_offwar(ctx, l1: discord.Member, l2: discord.Member):
 async def ca_add(ctx, m: discord.Member):
     await m.add_roles(ctx.guild.get_role(ADMIN_ROLE_ID))
     await ctx.send(f"✅ {m.mention} — Администратор.")
-    await bot_log(f"caaddadmin: {ctx.author.mention} выдал {m.mention}")
 
 @bot.command(name='caremadmin')
 @curator_admin_check()
@@ -957,7 +889,7 @@ async def ca_warn(ctx, member: discord.Member, *, reason: str):
     cnt = c.fetchone()[0]; conn.close()
     ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
     if ch:
-        await ch.send(f"Администратор {ctx.author.mention} выдал предупреждение администратору {member.mention}\nПричина : \"{reason}\"\nАдминистратор имеет {cnt}/{max_w} предупреждений.")
+        await ch.send(f"Админ {ctx.author.mention} выдал варн админу {member.mention}\nПричина: \"{reason}\"\n{cnt}/{max_w} предупреждений.")
     if cnt >= max_w:
         await member.remove_roles(ctx.guild.get_role(ADMIN_ROLE_ID), reason=f"{max_w}/{max_w} варнов")
         await ctx.send(f"🚫 {member.mention} получил {cnt}/{max_w} варнов и снят с админа.")
@@ -992,7 +924,7 @@ async def warn_user(ctx, member: discord.Member, *, reason: str):
     cnt = c.fetchone()[0]; conn.close()
     ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
     if ch:
-        await ch.send(f"Администратор {ctx.author.mention} выдал предупреждение {member.mention}\nПричина : \"{reason}\"\nИгрок имеет {cnt}/{max_w} предупреждений.")
+        await ch.send(f"Админ {ctx.author.mention} выдал предупреждение {member.mention}\nПричина: \"{reason}\"\nИгрок имеет {cnt}/{max_w}.")
     if cnt >= max_w:
         rr = [r for r in member.roles if r.name != "@everyone" and not r.managed]
         if rr: await member.remove_roles(*rr, reason=f"{max_w}/{max_w} варнов")
@@ -1008,8 +940,6 @@ async def rem_warn_user(ctx, member: discord.Member, *, reason: str):
     row = c.fetchone()
     if not row: conn.close(); return await ctx.send(f"❌ У {member.mention} нет активных варнов.")
     c.execute("UPDATE warns SET active = 0 WHERE id = ?", (row[0],)); conn.commit(); conn.close()
-    ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
-    if ch: await ch.send(f"Администратор {ctx.author.mention} снял предупреждение с {member.mention}\nПричина : \"{reason}\"")
     await ctx.send(f"✅ С {member.mention} снят варн. Причина: {reason}")
 
 @bot.command(name='warns')
@@ -1038,14 +968,13 @@ async def history(ctx, member: discord.Member):
         status = "🔴 активен" if active else "🟢 снят"
         date = created[:10] if created else "—"
         lines.append(f"{status} | {date} | {m.mention if m else mod_id} | {reason}")
-    e = discord.Embed(title=f"📜 История варнов {member.display_name}", description="\n".join(lines[:20]), color=discord.Color.orange())
+    e = discord.Embed(title=f"📜 История {member.display_name}", description="\n".join(lines[:20]), color=discord.Color.orange())
     await ctx.send(embed=e)
 
 @bot.command(name='clear')
 @admin_check()
 async def clear(ctx, amount: int):
-    if amount < 1 or amount > 100:
-        return await ctx.send("Введите число от 1 до 100.")
+    if amount < 1 or amount > 100: return await ctx.send("Введите число от 1 до 100.")
     deleted = await ctx.channel.purge(limit=amount + 1)
     await ctx.send(f"🧹 Удалено {len(deleted) - 1} сообщений.", delete_after=5)
 
@@ -1059,10 +988,32 @@ TICKET_HELP_TEXT = ("# 🎫 Добро пожаловать в ваш тикет
                     "• Опишите суть вашего вопроса в этом канале.\n"
                     "• Дождитесь ответа администратора.")
 
-class TicketControlView(discord.ui.View):
-    def __init__(self): super().__init__(timeout=None)
+def build_ticket_overwrites(guild, user, allow_user_send=True, closed=False):
+    ow = {guild.default_role: discord.PermissionOverwrite(read_messages=False)}
+    if user:
+        ow[user] = discord.PermissionOverwrite(
+            read_messages=True,
+            send_messages=allow_user_send,
+            attach_files=allow_user_send,
+        )
+    bot_member = guild.get_member(bot.user.id)
+    if bot_member:
+        ow[bot_member] = discord.PermissionOverwrite(
+            read_messages=True, send_messages=True,
+            manage_channels=True, manage_messages=True, manage_permissions=True,
+        )
+    for rid in [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, TICKET_DELETE_ROLE_ID]:
+        r = guild.get_role(rid)
+        if r:
+            ow[r] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+    return ow
 
-    @discord.ui.button(label="✅ Взять тикет", style=discord.ButtonStyle.success, custom_id="ticket_accept")
+
+class TicketControlView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ Взять", style=discord.ButtonStyle.success, custom_id="ticket_accept")
     async def accept(self, interaction, button):
         if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
             return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
@@ -1075,10 +1026,10 @@ class TicketControlView(discord.ui.View):
         uid, num, status, accepted_by = row
         if status == "closed":
             conn.close()
-            return await interaction.response.send_message("❌ Тикет закрыт. Сначала откройте его.", ephemeral=True)
+            return await interaction.response.send_message("❌ Тикет закрыт. Сначала откройте.", ephemeral=True)
         if accepted_by:
             conn.close()
-            return await interaction.response.send_message(f"❌ Тикет уже взят <@{accepted_by}>.", ephemeral=True)
+            return await interaction.response.send_message(f"❌ Уже взят <@{accepted_by}>.", ephemeral=True)
         c.execute("UPDATE tickets SET status = 'accepted', accepted_by = ? WHERE channel_id = ?", (interaction.user.id, interaction.channel.id))
         conn.commit(); conn.close()
         cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
@@ -1104,20 +1055,12 @@ class TicketControlView(discord.ui.View):
         conn.commit(); conn.close()
         cat = interaction.guild.get_channel(TICKET_CLOSED_CATEGORY_ID)
         user = interaction.guild.get_member(uid)
-        ow = {
-            interaction.guild.default_role: discord.PermissionOverwrite(read_messages=False),
-            user: discord.PermissionOverwrite(read_messages=True, send_messages=False) if user else None,
-            interaction.guild.get_role(ADMIN_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(PROJECT_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(TICKET_DELETE_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-        }
-        ow = {k: v for k, v in ow.items() if v is not None}
+        ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=False, closed=True)
         await interaction.channel.edit(name=f"ticket-closed-{num:05d}", category=cat, overwrites=ow)
-        await interaction.response.send_message(f"🔒 Тикет закрыт.")
+        await interaction.response.send_message("🔒 Тикет закрыт.")
         await bot_log(f"Тикет #{num:05d} закрыт {interaction.user.mention}")
 
-    @discord.ui.button(label="🔓 Открыть тикет", style=discord.ButtonStyle.primary, custom_id="ticket_reopen")
+    @discord.ui.button(label="🔓 Открыть", style=discord.ButtonStyle.primary, custom_id="ticket_reopen")
     async def reopen_ticket(self, interaction, button):
         conn = db(); c = conn.cursor()
         c.execute("SELECT user_id, number, status, accepted_by FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
@@ -1140,15 +1083,7 @@ class TicketControlView(discord.ui.View):
         cat_id = TICKET_ACCEPTED_CATEGORY_ID if new_status == 'accepted' else TICKET_FREE_CATEGORY_ID
         cat = interaction.guild.get_channel(cat_id)
         user = interaction.guild.get_member(uid)
-        ow = {
-            interaction.guild.default_role: discord.PermissionOverwrite(read_messages=False),
-            user: discord.PermissionOverwrite(read_messages=True, send_messages=True, attach_files=True) if user else None,
-            interaction.guild.get_role(ADMIN_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(PROJECT_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(TICKET_DELETE_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-        }
-        ow = {k: v for k, v in ow.items() if v is not None}
+        ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=True)
         prefix = "ticket-accepted" if new_status == 'accepted' else "ticket-A"
         await interaction.channel.edit(name=f"{prefix}{num:05d}", category=cat, overwrites=ow)
         await interaction.response.send_message("🔓 Тикет открыт.")
@@ -1161,7 +1096,7 @@ class TicketControlView(discord.ui.View):
         has_delete = discord.utils.get(interaction.user.roles, id=TICKET_DELETE_ROLE_ID) is not None
         has_admin = has_any_role(interaction.user, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
         if not (has_delete or has_admin):
-            return await interaction.response.send_message("❌ Нет прав для удаления тикета.", ephemeral=True)
+            return await interaction.response.send_message("❌ Нет прав для удаления.", ephemeral=True)
         conn = db(); c = conn.cursor()
         c.execute("SELECT number FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
         row = c.fetchone()
@@ -1171,128 +1106,72 @@ class TicketControlView(discord.ui.View):
         num = row[0]
         c.execute("DELETE FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
         conn.commit(); conn.close()
-        await interaction.response.send_message("🗑️ Удаляю тикет…")
+        await interaction.response.send_message("🗑️ Удаляю…")
         await bot_log(f"Тикет #{num:05d} УДАЛЁН {interaction.user.mention}")
         await asyncio.sleep(2)
         try: await interaction.channel.delete()
         except: pass
-    def __init__(self): super().__init__(timeout=None)
 
-    @discord.ui.button(label="✅ Взять тикет", style=discord.ButtonStyle.success, custom_id="ticket_accept")
-    async def accept(self, interaction, button):
-        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
-        conn = db(); c = conn.cursor()
-        c.execute("SELECT user_id, number, status, accepted_by FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
-        row = c.fetchone()
-        if not row:
-            conn.close()
-            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
-        uid, num, status, accepted_by = row
-        if accepted_by:
-            conn.close()
-            return await interaction.response.send_message(f"❌ Тикет уже взят <@{accepted_by}>.", ephemeral=True)
-        c.execute("UPDATE tickets SET status = 'accepted', accepted_by = ? WHERE channel_id = ?", (interaction.user.id, interaction.channel.id))
-        conn.commit(); conn.close()
-        cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
-        await interaction.channel.edit(name=f"ticket-accepted-{num:05d}", category=cat)
-        await interaction.response.send_message(f"✅ Тикет взят {interaction.user.mention}.")
-        await bot_log(f"Тикет #{num:05d} взят {interaction.user.mention}")
-
-    @discord.ui.button(label="🔒 Закрыть тикет", style=discord.ButtonStyle.danger, custom_id="ticket_close")
-    async def close(self, interaction, button):
-        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
-        conn = db(); c = conn.cursor()
-        c.execute("SELECT user_id, number, status FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
-        row = c.fetchone()
-        if not row:
-            conn.close()
-            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
-        uid, num, status = row
-        if status == "closed":
-            conn.close()
-            return await interaction.response.send_message("❌ Тикет уже закрыт.", ephemeral=True)
-        c.execute("UPDATE tickets SET status = 'closed' WHERE channel_id = ?", (interaction.channel.id,))
-        conn.commit(); conn.close()
-        cat = interaction.guild.get_channel(TICKET_CLOSED_CATEGORY_ID)
-        user = interaction.guild.get_member(uid)
-        ow = {
-            interaction.guild.default_role: discord.PermissionOverwrite(read_messages=False),
-            user: discord.PermissionOverwrite(read_messages=True, send_messages=False) if user else None,
-            interaction.guild.get_role(ADMIN_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(PROJECT_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            interaction.guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-        }
-        ow = {k: v for k, v in ow.items() if v is not None}
-        await interaction.channel.edit(name=f"ticket-closed-{num:05d}", category=cat, overwrites=ow)
-        await interaction.response.send_message(f"🔒 Тикет закрыт.")
-        await bot_log(f"Тикет #{num:05d} закрыт {interaction.user.mention}")
-
-    @discord.ui.button(label="🗑️ Удалить", style=discord.ButtonStyle.secondary, custom_id="ticket_delete")
-    async def delete_ticket(self, interaction, button):
-        has_delete = discord.utils.get(interaction.user.roles, id=TICKET_DELETE_ROLE_ID) is not None
-        has_admin = has_any_role(interaction.user, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
-        if not (has_delete or has_admin):
-            return await interaction.response.send_message("❌ Нет прав для удаления тикета.", ephemeral=True)
-        conn = db(); c = conn.cursor()
-        c.execute("SELECT number FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
-        row = c.fetchone()
-        if not row:
-            conn.close()
-            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
-        num = row[0]
-        c.execute("DELETE FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
-        conn.commit(); conn.close()
-        await interaction.response.send_message("🗑️ Удаляю тикет…")
-        await bot_log(f"Тикет #{num:05d} УДАЛЁН {interaction.user.mention}")
-        await asyncio.sleep(2)
-        try: await interaction.channel.delete()
-        except: pass
 
 class TicketView(discord.ui.View):
-    def __init__(self): super().__init__(timeout=None)
+    def __init__(self):
+        super().__init__(timeout=None)
 
     @discord.ui.button(label="📩 Открыть тикет", style=discord.ButtonStyle.primary, custom_id="open_ticket_btn")
     async def open_ticket(self, interaction, button):
-        guild = interaction.guild; user = interaction.user
-        conn = db(); c = conn.cursor()
-        c.execute("SELECT channel_id, status FROM tickets WHERE user_id = ? ORDER BY number DESC LIMIT 1", (user.id,))
-        ex = c.fetchone()
-        if ex:
-            ch_id, st = ex
-            existing_ch = guild.get_channel(ch_id)
-            if existing_ch:
-                conn.close()
-                if st == 'closed':
-                    return await interaction.response.send_message(
-                        f"❌ У вас есть закрытый тикет: <#{ch_id}>. Перейдите в него и нажмите **«🔓 Открыть тикет»**.",
-                        ephemeral=True)
-                return await interaction.response.send_message(f"❌ У вас уже есть тикет: <#{ch_id}>", ephemeral=True)
-            else:
-                # канал удалили вручную — чистим БД и идём дальше
-                c.execute("DELETE FROM tickets WHERE channel_id = ?", (ch_id,))
-                conn.commit()
-        c.execute("INSERT OR IGNORE INTO ticket_counter (id, last_number) VALUES (1, 0)")
-        c.execute("UPDATE ticket_counter SET last_number = last_number + 1 WHERE id = 1")
-        c.execute("SELECT last_number FROM ticket_counter WHERE id = 1")
-        num = c.fetchone()[0]; conn.commit(); conn.close()
-        cat = guild.get_channel(TICKET_FREE_CATEGORY_ID)
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(read_messages=False),
-            user: discord.PermissionOverwrite(read_messages=True, send_messages=True, attach_files=True),
-            guild.get_role(ADMIN_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            guild.get_role(PROJECT_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-            guild.get_role(TICKET_DELETE_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-        }
-        ch = await guild.create_text_channel(f"ticket-A{num:05d}", category=cat, overwrites=overwrites)
-        conn = db(); c = conn.cursor()
-        c.execute("INSERT INTO tickets (channel_id, user_id, number, status, created_at) VALUES (?, ?, ?, 'open', ?)", (ch.id, user.id, num, datetime.utcnow().isoformat()))
-        conn.commit(); conn.close()
-        await ch.send(f"{user.mention}\n{TICKET_HELP_TEXT}", view=TicketControlView())
-        await interaction.response.send_message(f"✅ Тикет создан: {ch.mention}", ephemeral=True)
-        await bot_log(f"Тикет #{num:05d} создан {user.mention}")
+        try:
+            guild = interaction.guild; user = interaction.user
+            conn = db(); c = conn.cursor()
+            c.execute("SELECT channel_id, status FROM tickets WHERE user_id = ? ORDER BY number DESC LIMIT 1", (user.id,))
+            ex = c.fetchone()
+            if ex:
+                ch_id, st = ex
+                existing_ch = guild.get_channel(ch_id)
+                if existing_ch:
+                    conn.close()
+                    if st == 'closed':
+                        return await interaction.response.send_message(
+                            f"❌ У вас есть закрытый тикет: <#{ch_id}>. Перейдите в него и нажмите **🔓 Открыть**.",
+                            ephemeral=True)
+                    return await interaction.response.send_message(f"❌ У вас уже есть тикет: <#{ch_id}>", ephemeral=True)
+                else:
+                    c.execute("DELETE FROM tickets WHERE channel_id = ?", (ch_id,))
+                    conn.commit()
+
+            c.execute("INSERT OR IGNORE INTO ticket_counter (id, last_number) VALUES (1, 0)")
+            c.execute("UPDATE ticket_counter SET last_number = last_number + 1 WHERE id = 1")
+            c.execute("SELECT last_number FROM ticket_counter WHERE id = 1")
+            num = c.fetchone()[0]; conn.commit(); conn.close()
+
+            cat_or_ch = guild.get_channel(TICKET_FREE_CATEGORY_ID)
+            cat = cat_or_ch if isinstance(cat_or_ch, discord.CategoryChannel) else None
+            overwrites = build_ticket_overwrites(guild, user, allow_user_send=True)
+
+            ch = await guild.create_text_channel(f"ticket-A{num:05d}", category=cat, overwrites=overwrites)
+
+            conn = db(); c = conn.cursor()
+            c.execute("INSERT INTO tickets (channel_id, user_id, number, status, created_at) VALUES (?, ?, ?, 'open', ?)",
+                      (ch.id, user.id, num, datetime.utcnow().isoformat()))
+            conn.commit(); conn.close()
+
+            # Отправляем сообщение — если view сломается, шлём без него
+            try:
+                await ch.send(f"{user.mention}\n{TICKET_HELP_TEXT}", view=TicketControlView())
+            except Exception as e:
+                print(f"Ошибка отправки панели тикета: {e}")
+                try: await ch.send(f"{user.mention}\n{TICKET_HELP_TEXT}")
+                except Exception as e2: print(f"Fallback тоже не сработал: {e2}")
+
+            await interaction.response.send_message(f"✅ Тикет создан: {ch.mention}", ephemeral=True)
+            await bot_log(f"Тикет #{num:05d} создан {user.mention}")
+        except Exception as e:
+            print(f"Ошибка open_ticket: {e}")
+            import traceback; traceback.print_exc()
+            try:
+                if not interaction.response.is_done():
+                    await interaction.response.send_message(f"❌ Ошибка: {e}", ephemeral=True)
+            except: pass
+
 
 @bot.command(name='ticketmanager')
 async def ticket_manager(ctx):
@@ -1315,14 +1194,7 @@ async def close_ticket(ctx):
     conn.commit(); conn.close()
     cat = ctx.guild.get_channel(TICKET_CLOSED_CATEGORY_ID)
     user = ctx.guild.get_member(uid)
-    ow = {
-        ctx.guild.default_role: discord.PermissionOverwrite(read_messages=False),
-        user: discord.PermissionOverwrite(read_messages=True, send_messages=False) if user else None,
-        ctx.guild.get_role(ADMIN_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-        ctx.guild.get_role(PROJECT_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-        ctx.guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
-    }
-    ow = {k: v for k, v in ow.items() if v is not None}
+    ow = build_ticket_overwrites(ctx.guild, user, allow_user_send=False, closed=True)
     await ctx.channel.edit(name=f"ticket-closed-{num:05d}", category=cat, overwrites=ow)
     await ctx.send(f"🔒 Тикет закрыт.")
 
@@ -1331,7 +1203,7 @@ async def delete_ticket_cmd(ctx):
     has_delete = discord.utils.get(ctx.author.roles, id=TICKET_DELETE_ROLE_ID) is not None
     has_admin = has_any_role(ctx.author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
     if not (has_delete or has_admin):
-        return await ctx.send("❌ Нет прав для удаления тикета.")
+        return await ctx.send("❌ Нет прав для удаления.")
     conn = db(); c = conn.cursor()
     c.execute("SELECT number FROM tickets WHERE channel_id = ?", (ctx.channel.id,))
     row = c.fetchone()
@@ -1341,7 +1213,7 @@ async def delete_ticket_cmd(ctx):
     num = row[0]
     c.execute("DELETE FROM tickets WHERE channel_id = ?", (ctx.channel.id,))
     conn.commit(); conn.close()
-    await ctx.send("🗑️ Удаляю тикет…")
+    await ctx.send("🗑️ Удаляю…")
     await bot_log(f"Тикет #{num:05d} УДАЛЁН {ctx.author.mention}")
     await asyncio.sleep(2)
     try: await ctx.channel.delete()
@@ -1376,9 +1248,9 @@ async def deaccept_ticket(ctx):
     await ctx.send("# Уважаемый участник сервера GoneX RP.\nВаш тикет был успешно проверен администрацией проекта GoneX RP.\nВаш тикет получает статус - \"Отказ\". Дождитесь сообщения администратора по причине отказа.\nНаберитесь терпения!")
 
 @bot.command(name='tickethelp')
-@admin_check()
 async def ticket_help(ctx):
-    await ctx.send("во первых нужно ознакомится с каналами :\n<#1278079345067425883>\n<#1283008960705724437>\nдалее вам нужно скопировать форму прохода (1-ое сообщение в канале - <#1279891904032669888>).\nдалее вам нужно создать анкету в канале - <#1284953074292490312>, и заполнить её.")
+    """Доступно всем — отправляет инструкцию по тикету."""
+    await ctx.send(TICKET_HELP_TEXT)
 
 # --- EVENT MASTER ---
 @bot.command(name='evmhearing')
@@ -1387,8 +1259,7 @@ async def evm_hearing(ctx, *, text: str):
     ch = bot.get_channel(HEARING_CHANNEL_ID)
     if not ch: return await ctx.send("❌ Канал не найден.")
     emb = discord.Embed(title="📻 Слухи по рации 150gc-550gc", description=text, color=discord.Color.gold())
-    if ctx.message.attachments:
-        emb.set_image(url=ctx.message.attachments[0].url)
+    if ctx.message.attachments: emb.set_image(url=ctx.message.attachments[0].url)
     await ch.send(embed=emb)
     try: await ctx.message.delete()
     except: pass
@@ -1398,7 +1269,7 @@ async def evm_hearing(ctx, *, text: str):
 async def evm_poll(ctx, *, args: str):
     parts = [p.strip() for p in args.split("|")]
     if len(parts) < 3:
-        return await ctx.send("❌ Формат: `!evmpoll Вопрос | Вариант1 | Вариант2 | ...`")
+        return await ctx.send("❌ Формат: `!evmpoll Вопрос | Вар1 | Вар2 | ...`")
     question = parts[0]; options = parts[1:]
     if len(options) > 10: return await ctx.send("❌ Максимум 10 вариантов.")
     emojis = ["1️⃣","2️⃣","3️⃣","4️⃣","5️⃣","6️⃣","7️⃣","8️⃣","9️⃣","🔟"]
@@ -1464,13 +1335,6 @@ async def acc_brc(ctx, cid: int):
     if row[0]: conn.close(); return await ctx.send("Уже взят.")
     c.execute("UPDATE contracts SET taken_by = ? WHERE id = ?", (ctx.author.id, cid)); conn.commit(); conn.close()
     await ctx.send(f"✅ {ctx.author.mention} взял контракт #{cid}.")
-    ch = bot.get_channel(CONTRACT_CHANNEL_ID)
-    if ch and row[3]:
-        try:
-            msg = await ch.fetch_message(row[3])
-            emb = discord.Embed(title=f"📄 Контракт #{cid}", description=f"**{row[1]}**\nНаграда: **{row[2]}$**\nСтатус: ✅ взят ({ctx.author.mention})", color=discord.Color.red())
-            await msg.edit(embed=emb)
-        except: pass
 
 @bot.command(name='mp_brc')
 async def mp_brc(ctx):
@@ -1600,7 +1464,7 @@ async def take_user(ctx, amount: int):
 @bot.command(name='invite_user')
 async def inv_user(ctx, m: discord.Member):
     if not has_any_role(ctx.author, [LEADER_USER_ID, DEPUTY_USER_ID]): return await ctx.send("Только лидер/зам.")
-    await m.add_roles(ctx.guild.get_role(USER_FACTION_ROLE_ID)); await ctx.send(f"✅ {m.mention} принят в польз. фракцию.")
+    await m.add_roles(ctx.guild.get_role(USER_FACTION_ROLE_ID)); await ctx.send(f"✅ {m.mention} принят.")
 
 @bot.command(name='kick_user')
 async def kick_user(ctx, m: discord.Member):
@@ -1610,7 +1474,7 @@ async def kick_user(ctx, m: discord.Member):
 @bot.command(name='roster')
 async def roster(ctx):
     if not has_any_role(ctx.author, [LEADER_USER_ID, DEPUTY_USER_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-        return await ctx.send("❌ Только лидер/зам пользовательской фракции.")
+        return await ctx.send("❌ Только лидер/зам.")
     members = [m for m in ctx.guild.members if discord.utils.get(m.roles, id=USER_FACTION_ROLE_ID)]
     leaders = [m for m in members if discord.utils.get(m.roles, id=LEADER_USER_ID)]
     deputies = [m for m in members if discord.utils.get(m.roles, id=DEPUTY_USER_ID)]
@@ -1620,26 +1484,24 @@ async def roster(ctx):
     e.add_field(name="👑 Лидер", value="\n".join(m.mention for m in leaders) or "—", inline=False)
     e.add_field(name="🥈 Замы", value="\n".join(m.mention for m in deputies) or "—", inline=False)
     e.add_field(name=f"⚔️ Бойцы ({len(fighters)})", value="\n".join(m.mention for m in fighters[:25]) or "—", inline=False)
-    e.set_footer(text=f"Всего участников: {len(members)}")
+    e.set_footer(text=f"Всего: {len(members)}")
     await ctx.send(embed=e)
 
 @bot.command(name='faction_setname')
 async def faction_setname(ctx, *, name: str):
     if not (discord.utils.get(ctx.author.roles, id=LEADER_USER_ID) or has_any_role(ctx.author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])):
-        return await ctx.send("❌ Только лидер пользовательской фракции.")
+        return await ctx.send("❌ Только лидер.")
     if len(name) > 60: return await ctx.send("❌ Максимум 60 символов.")
     set_user_faction_info(name=name)
-    await ctx.send(f"✅ Название фракции: **{name}**.")
-    await bot_log(f"faction_setname: {ctx.author.mention} → {name}")
+    await ctx.send(f"✅ Название: **{name}**.")
 
 @bot.command(name='faction_setdesc')
 async def faction_setdesc(ctx, *, desc: str):
     if not (discord.utils.get(ctx.author.roles, id=LEADER_USER_ID) or has_any_role(ctx.author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])):
-        return await ctx.send("❌ Только лидер пользовательской фракции.")
+        return await ctx.send("❌ Только лидер.")
     if len(desc) > 500: return await ctx.send("❌ Максимум 500 символов.")
     set_user_faction_info(description=desc)
-    await ctx.send(f"✅ Описание фракции обновлено.")
-    await bot_log(f"faction_setdesc: {ctx.author.mention}")
+    await ctx.send(f"✅ Описание обновлено.")
 
 @bot.command(name='faction_info')
 async def faction_info(ctx):
@@ -1666,7 +1528,7 @@ class SaperCell(discord.ui.Button):
                     if (child.x, child.y) in self.game.bombs:
                         child.label = "💥"; child.style = discord.ButtonStyle.danger
                     child.disabled = True
-            await interaction.response.edit_message(content="💥 **БУМ!** Вы подорвались на мине!", view=self.game)
+            await interaction.response.edit_message(content="💥 **БУМ!**", view=self.game)
             self.game.stop()
         else:
             self.label = "✅"; self.style = discord.ButtonStyle.success; self.disabled = True
@@ -1675,7 +1537,7 @@ class SaperCell(discord.ui.Button):
                 for child in self.game.children:
                     if isinstance(child, SaperCell) and (child.x, child.y) in self.game.bombs:
                         child.label = "💥"; child.style = discord.ButtonStyle.danger
-                await interaction.response.edit_message(content="🎉 **Победа!** Все мины обезврежены!", view=self.game)
+                await interaction.response.edit_message(content="🎉 **Победа!**", view=self.game)
                 self.game.stop()
             else:
                 await interaction.response.edit_message(view=self.game)
@@ -1692,13 +1554,13 @@ class SaperGame(discord.ui.View):
 
 @bot.command(name='saper')
 async def saper(ctx):
-    await ctx.send("💣 **Сапёр** — 5x5, 5 мин. Кликайте по клеткам!", view=SaperGame())
+    await ctx.send("💣 **Сапёр** — 5x5", view=SaperGame())
 
 # --- РАССЫЛКА В ЛС ---
 @bot.command(name='dmwhitelist')
 @is_project_team()
 async def dm_whitelist(ctx):
-    await ctx.send("📨 Начинаю рассылку участникам без роли whitelist…")
+    await ctx.send("📨 Начинаю рассылку…")
     sent = 0; failed = 0; skipped = 0
     text = ("Привет, я бот GoneX RP. У вас нет роли WhiteList — "
             "чтобы её получить, откройте тикет и напишите квенту. "
@@ -1713,8 +1575,7 @@ async def dm_whitelist(ctx):
             await asyncio.sleep(2.5)
         except discord.Forbidden: failed += 1
         except discord.HTTPException: failed += 1; await asyncio.sleep(5)
-    await ctx.send(f"✅ Рассылка завершена.\nОтправлено: **{sent}**\nНе удалось: **{failed}**\nПропущено: **{skipped}**")
-    await bot_log(f"dmwhitelist: {ctx.author.mention} | sent={sent} failed={failed} skipped={skipped}")
+    await ctx.send(f"✅ Готово.\nОтправлено: **{sent}**\nНе удалось: **{failed}**\nПропущено: **{skipped}**")
 
 # --- BLACKJACK ---
 def bj_init_db():
@@ -1775,13 +1636,11 @@ class BlackjackView(discord.ui.View):
         p.append(deck.pop()); pv = bj_value(p)
         if pv > 21:
             c.execute("DELETE FROM blackjack_games WHERE user_id = ?", (self.user_id,)); conn.commit(); conn.close()
-            await interaction.response.edit_message(content=f"💥 **Перебор!** У вас {bj_fmt(p)} = **{pv}**\nВы проиграли **{bet}$**.", embed=None, view=None)
-            return
+            return await interaction.response.edit_message(content=f"💥 **Перебор!** {bj_fmt(p)} = **{pv}**\nПроиграли **{bet}$**.", embed=None, view=None)
         if pv == 21:
             c.execute("DELETE FROM blackjack_games WHERE user_id = ?", (self.user_id,)); conn.commit(); conn.close()
-            await interaction.response.edit_message(content="У вас 21! Дилер играет…", embed=None, view=None)
-            await self.finish(interaction, p, d, deck, bet)
-            return
+            await interaction.response.edit_message(content="21! Дилер играет…", embed=None, view=None)
+            return await self.finish(interaction, p, d, deck, bet)
         c.execute("UPDATE blackjack_games SET player_cards = ?, deck = ? WHERE user_id = ?", (",".join(p), ",".join(deck), self.user_id))
         conn.commit(); conn.close()
         e = discord.Embed(title="🃏 Blackjack", color=discord.Color.green())
@@ -1810,35 +1669,34 @@ class BlackjackView(discord.ui.View):
         while bj_value(d) < 17: d.append(deck.pop())
         pv = bj_value(p); dv = bj_value(d)
         if dv > 21:
-            result = f"🎉 **Дилер перебрал!** У вас {bj_fmt(p)} = {pv}, у дилера {bj_fmt(d)} = {dv}\nВы выиграли **{bet}$**."
+            result = f"🎉 **Дилер перебрал!** Вы: {bj_fmt(p)} = {pv}, дилер: {bj_fmt(d)} = {dv}\nВыиграли **{bet}$**."
             update_balance(self.user_id, bet)
         elif pv > dv:
-            result = f"🎉 **Вы выиграли!** У вас {bj_fmt(p)} = {pv}, у дилера {bj_fmt(d)} = {dv}\nВы выиграли **{bet}$**."
+            result = f"🎉 **Вы выиграли!** Вы: {bj_fmt(p)} = {pv}, дилер: {bj_fmt(d)} = {dv}\nВыиграли **{bet}$**."
             update_balance(self.user_id, bet)
         elif pv == dv:
-            result = f"🤝 **Ничья.** У вас {bj_fmt(p)} = {pv}, у дилера {bj_fmt(d)} = {dv}\nСтавка возвращена."
+            result = f"🤝 **Ничья.** Вы: {bj_fmt(p)} = {pv}, дилер: {bj_fmt(d)} = {dv}\nВозврат ставки."
             update_balance(self.user_id, bet)
         else:
-            result = f"😢 **Вы проиграли.** У вас {bj_fmt(p)} = {pv}, у дилера {bj_fmt(d)} = {dv}\nВы потеряли **{bet}$**."
-        e = discord.Embed(title="🃏 Итог Blackjack", description=result, color=discord.Color.gold())
+            result = f"😢 **Вы проиграли.** Вы: {bj_fmt(p)} = {pv}, дилер: {bj_fmt(d)} = {dv}\nПотеряли **{bet}$**."
+        e = discord.Embed(title="🃏 Итог", description=result, color=discord.Color.gold())
         try: await interaction.edit_original_response(embed=e, view=None)
         except: await interaction.followup.send(embed=e)
 
 @bot.command(name='blackjack')
 async def blackjack(ctx, bet: int):
-    if bet < 1 or bet > 100: return await ctx.send("❌ Ставка должна быть от 1 до 100$.")
-    if bj_get_count(ctx.author.id) >= 5: return await ctx.send("❌ Вы уже сыграли 5 раз сегодня.")
-    if get_balance(ctx.author.id) < bet: return await ctx.send(f"❌ Недостаточно средств. Баланс: {get_balance(ctx.author.id)}$")
+    if bet < 1 or bet > 100: return await ctx.send("❌ Ставка 1-100$.")
+    if bj_get_count(ctx.author.id) >= 5: return await ctx.send("❌ 5 игр сегодня уже.")
+    if get_balance(ctx.author.id) < bet: return await ctx.send(f"❌ Недостаточно. Баланс: {get_balance(ctx.author.id)}$")
     conn = db(); c = conn.cursor()
     c.execute("SELECT user_id FROM blackjack_games WHERE user_id = ?", (ctx.author.id,))
     if c.fetchone():
-        conn.close(); return await ctx.send("❌ У вас уже есть активная игра.")
+        conn.close(); return await ctx.send("❌ Уже есть активная игра.")
     deck = bj_new_deck()
     p = [deck.pop(), deck.pop()]; d = [deck.pop(), deck.pop()]
     if bj_value(p) == 21:
         update_balance(ctx.author.id, int(bet * 1.5)); bj_inc_count(ctx.author.id); conn.close()
-        await ctx.send(embed=discord.Embed(title="🃏 Блэкджек!", description=f"Ваши карты: {bj_fmt(p)} = **21**\nВыиграли **{int(bet*1.5)}$** (3:2)!", color=discord.Color.gold()))
-        return
+        return await ctx.send(embed=discord.Embed(title="🃏 Блэкджек!", description=f"Карты: {bj_fmt(p)} = **21**\nВыиграли **{int(bet*1.5)}$** (3:2)!", color=discord.Color.gold()))
     c.execute("INSERT INTO blackjack_games (user_id, bet, player_cards, dealer_cards, deck) VALUES (?, ?, ?, ?, ?)",
               (ctx.author.id, bet, ",".join(p), ",".join(d), ",".join(deck)))
     conn.commit(); conn.close()
@@ -1847,7 +1705,7 @@ async def blackjack(ctx, bet: int):
     e.add_field(name="Ваши карты", value=f"{bj_fmt(p)} = **{bj_value(p)}**", inline=False)
     e.add_field(name="Дилер", value=f"{d[0]} ?", inline=False)
     e.add_field(name="Ставка", value=f"{bet}$", inline=False)
-    e.set_footer(text=f"Осталось игр сегодня: {5 - bj_get_count(ctx.author.id)}")
+    e.set_footer(text=f"Осталось игр: {5 - bj_get_count(ctx.author.id)}")
     await ctx.send(embed=e, view=BlackjackView(ctx.author.id))
 
 # --- ЗАПУСК ---
