@@ -260,7 +260,7 @@ async def on_ready():
 @bot.event
 async def on_member_join(member):
     try:
-        await member.send("Приветствую! Ты попал(а) на сервер GoneX, сервер является RP. Мы ждём твою квенту, потребуется помощь? Обратись в тикет! Мы ради вам!")
+        await member.send("Приветствую! Ты попал(а) на сервер GoneX, сервер является RP. Мы ждём твою квенту, потребуется помощь? Обратись в тикет! Мы ради вам! https://discord.gg/DtRAQ24Gs2")
     except: pass
     await bot_log(f"Новый участник: {member.mention} ({member.id})")
 
