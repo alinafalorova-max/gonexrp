@@ -38,7 +38,7 @@ WARN_LOG_CHANNEL_ID = 1281290944385126433
 CONTRACT_CHANNEL_ID = 1577307162315726928
 TICKET_FREE_CATEGORY_ID = 1284952913973739520
 TICKET_ACCEPTED_CATEGORY_ID = 1577610738007150612
-TICKET_CLOSED_CATEGORY_ID = 1446587460510285926
+TICKET_CLOSED_CATEGORY_ID = 1577648577298300938
 HEARING_CHANNEL_ID = 1445796989748121600
 BOT_LOG_CHANNEL_ID = 1577611945622904913
 
@@ -423,14 +423,12 @@ class PanelSelect(discord.ui.Select):
                 "`!unmute @user` — снять таймаут\n"
                 "`!clear 20` — удалить 1–100 сообщений\n\n"
                 "**🎫 Тикеты:**\n"
-                "`!ticketmanager` — отправить панель тикетов\n"
-                "`!ticketstats` — статистика тикетов\n"
-                "`!closeticket` — закрыть тикет (внутри тикета)\n"
-                "`!deleteticket` — удалить тикет (внутри тикета, спец. роль)\n"
-                "`!checkticket` — сообщение «тикет рассматривается»\n"
-                "`!acceptticket @user` — одобрить + выдать Whitelist\n"
-                "`!deacceptticket` — сообщение «отказ»\n"
-                "`!tickethelp` — инструкция для игрока"
+                "`!ticketmanager` — панель тикетов\n"
+                "`!ticketstats` — статистика\n"
+                "`!closeticket` — закрыть (внутри тикета)\n"
+                "`!deleteticket` — удалить (спец. роль)\n"
+                "`!checkticket` / `!acceptticket @user` / `!deacceptticket` / `!tickethelp`\n\n"
+                "**Кнопки в тикете:** ✅ Взять · 🔒 Закрыть · 🔓 Открыть · 🗑️ Удалить"
             ),
             "project": (
                 "👑 **Команда Проекта / S-Member**\n\n"
@@ -1075,6 +1073,122 @@ class TicketControlView(discord.ui.View):
             conn.close()
             return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
         uid, num, status, accepted_by = row
+        if status == "closed":
+            conn.close()
+            return await interaction.response.send_message("❌ Тикет закрыт. Сначала откройте его.", ephemeral=True)
+        if accepted_by:
+            conn.close()
+            return await interaction.response.send_message(f"❌ Тикет уже взят <@{accepted_by}>.", ephemeral=True)
+        c.execute("UPDATE tickets SET status = 'accepted', accepted_by = ? WHERE channel_id = ?", (interaction.user.id, interaction.channel.id))
+        conn.commit(); conn.close()
+        cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
+        await interaction.channel.edit(name=f"ticket-accepted-{num:05d}", category=cat)
+        await interaction.response.send_message(f"✅ Тикет взят {interaction.user.mention}.")
+        await bot_log(f"Тикет #{num:05d} взят {interaction.user.mention}")
+
+    @discord.ui.button(label="🔒 Закрыть", style=discord.ButtonStyle.danger, custom_id="ticket_close")
+    async def close(self, interaction, button):
+        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT user_id, number, status FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        uid, num, status = row
+        if status == "closed":
+            conn.close()
+            return await interaction.response.send_message("❌ Тикет уже закрыт.", ephemeral=True)
+        c.execute("UPDATE tickets SET status = 'closed' WHERE channel_id = ?", (interaction.channel.id,))
+        conn.commit(); conn.close()
+        cat = interaction.guild.get_channel(TICKET_CLOSED_CATEGORY_ID)
+        user = interaction.guild.get_member(uid)
+        ow = {
+            interaction.guild.default_role: discord.PermissionOverwrite(read_messages=False),
+            user: discord.PermissionOverwrite(read_messages=True, send_messages=False) if user else None,
+            interaction.guild.get_role(ADMIN_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            interaction.guild.get_role(PROJECT_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            interaction.guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            interaction.guild.get_role(TICKET_DELETE_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+        }
+        ow = {k: v for k, v in ow.items() if v is not None}
+        await interaction.channel.edit(name=f"ticket-closed-{num:05d}", category=cat, overwrites=ow)
+        await interaction.response.send_message(f"🔒 Тикет закрыт.")
+        await bot_log(f"Тикет #{num:05d} закрыт {interaction.user.mention}")
+
+    @discord.ui.button(label="🔓 Открыть тикет", style=discord.ButtonStyle.primary, custom_id="ticket_reopen")
+    async def reopen_ticket(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT user_id, number, status, accepted_by FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        uid, num, status, accepted_by = row
+        is_owner = interaction.user.id == uid
+        is_staff = has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+        if not (is_owner or is_staff):
+            conn.close()
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        if status != "closed":
+            conn.close()
+            return await interaction.response.send_message("❌ Тикет не закрыт.", ephemeral=True)
+        new_status = 'accepted' if accepted_by else 'open'
+        c.execute("UPDATE tickets SET status = ? WHERE channel_id = ?", (new_status, interaction.channel.id))
+        conn.commit(); conn.close()
+        cat_id = TICKET_ACCEPTED_CATEGORY_ID if new_status == 'accepted' else TICKET_FREE_CATEGORY_ID
+        cat = interaction.guild.get_channel(cat_id)
+        user = interaction.guild.get_member(uid)
+        ow = {
+            interaction.guild.default_role: discord.PermissionOverwrite(read_messages=False),
+            user: discord.PermissionOverwrite(read_messages=True, send_messages=True, attach_files=True) if user else None,
+            interaction.guild.get_role(ADMIN_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            interaction.guild.get_role(PROJECT_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            interaction.guild.get_role(S_MEMBER_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            interaction.guild.get_role(TICKET_DELETE_ROLE_ID): discord.PermissionOverwrite(read_messages=True, send_messages=True),
+        }
+        ow = {k: v for k, v in ow.items() if v is not None}
+        prefix = "ticket-accepted" if new_status == 'accepted' else "ticket-A"
+        await interaction.channel.edit(name=f"{prefix}{num:05d}", category=cat, overwrites=ow)
+        await interaction.response.send_message("🔓 Тикет открыт.")
+        emb = discord.Embed(title="🔓 Тикет открыт", description=f"{user.mention if user else 'Участник'}, тикет снова активен.", color=discord.Color.green())
+        await interaction.channel.send(embed=emb, view=TicketControlView())
+        await bot_log(f"Тикет #{num:05d} переоткрыт {interaction.user.mention}")
+
+    @discord.ui.button(label="🗑️ Удалить", style=discord.ButtonStyle.secondary, custom_id="ticket_delete")
+    async def delete_ticket(self, interaction, button):
+        has_delete = discord.utils.get(interaction.user.roles, id=TICKET_DELETE_ROLE_ID) is not None
+        has_admin = has_any_role(interaction.user, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+        if not (has_delete or has_admin):
+            return await interaction.response.send_message("❌ Нет прав для удаления тикета.", ephemeral=True)
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT number FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        num = row[0]
+        c.execute("DELETE FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        conn.commit(); conn.close()
+        await interaction.response.send_message("🗑️ Удаляю тикет…")
+        await bot_log(f"Тикет #{num:05d} УДАЛЁН {interaction.user.mention}")
+        await asyncio.sleep(2)
+        try: await interaction.channel.delete()
+        except: pass
+    def __init__(self): super().__init__(timeout=None)
+
+    @discord.ui.button(label="✅ Взять тикет", style=discord.ButtonStyle.success, custom_id="ticket_accept")
+    async def accept(self, interaction, button):
+        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT user_id, number, status, accepted_by FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        uid, num, status, accepted_by = row
         if accepted_by:
             conn.close()
             return await interaction.response.send_message(f"❌ Тикет уже взят <@{accepted_by}>.", ephemeral=True)
@@ -1143,11 +1257,22 @@ class TicketView(discord.ui.View):
     async def open_ticket(self, interaction, button):
         guild = interaction.guild; user = interaction.user
         conn = db(); c = conn.cursor()
-        c.execute("SELECT channel_id FROM tickets WHERE user_id = ? AND status IN ('open','accepted')", (user.id,))
+        c.execute("SELECT channel_id, status FROM tickets WHERE user_id = ? ORDER BY number DESC LIMIT 1", (user.id,))
         ex = c.fetchone()
         if ex:
-            conn.close()
-            return await interaction.response.send_message(f"❌ У вас уже есть тикет: <#{ex[0]}>", ephemeral=True)
+            ch_id, st = ex
+            existing_ch = guild.get_channel(ch_id)
+            if existing_ch:
+                conn.close()
+                if st == 'closed':
+                    return await interaction.response.send_message(
+                        f"❌ У вас есть закрытый тикет: <#{ch_id}>. Перейдите в него и нажмите **«🔓 Открыть тикет»**.",
+                        ephemeral=True)
+                return await interaction.response.send_message(f"❌ У вас уже есть тикет: <#{ch_id}>", ephemeral=True)
+            else:
+                # канал удалили вручную — чистим БД и идём дальше
+                c.execute("DELETE FROM tickets WHERE channel_id = ?", (ch_id,))
+                conn.commit()
         c.execute("INSERT OR IGNORE INTO ticket_counter (id, last_number) VALUES (1, 0)")
         c.execute("UPDATE ticket_counter SET last_number = last_number + 1 WHERE id = 1")
         c.execute("SELECT last_number FROM ticket_counter WHERE id = 1")
@@ -1577,7 +1702,7 @@ async def dm_whitelist(ctx):
     sent = 0; failed = 0; skipped = 0
     text = ("Привет, я бот GoneX RP. У вас нет роли WhiteList — "
             "чтобы её получить, откройте тикет и напишите квенту. "
-            "Добро пожаловать в мир зомбиков!")
+            "Добро пожаловать в мир зомбиков! https://discord.gg/5V7pUndypE")
     for member in ctx.guild.members:
         if member.bot: continue
         if discord.utils.get(member.roles, id=WHITELIST_ROLE_ID):
