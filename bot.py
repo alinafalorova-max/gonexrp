@@ -1500,15 +1500,10 @@ async def dmwhitelist_cmd(ctx, *, text: str):
 @bot.command(name='spamls')
 @is_project_team()
 async def spamls_cmd(ctx):
-    role = ctx.guild.get_role(WHITELIST_ROLE_ID)
-    if not role:
-        return await ctx.send("❌ Роль Whitelist не найдена.")
-
     text = (
         "Привет, у тебя нету роли @whitelist на сервере GoneX RP, "
         "заходи или выходи. https://discord.gg/JGC7S74fhN"
     )
-
     await ctx.send(
         f"⚠️ {ctx.author.mention}, рассылка пойдёт **всем без Whitelist**.\n"
         f"Подтверди: `!spamls confirm` (30 сек)"
