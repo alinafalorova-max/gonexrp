@@ -1501,6 +1501,76 @@ async def dmwhitelist_cmd(ctx, *, text: str):
     await ctx.send(f"✅ Рассылка: {ok} доставлено, {fail} ошибок.")
     audit("dmwhitelist", ctx.author.id, details=f"{ok}/{fail}")
 
+@bot.command(name='spamls')
+@is_project_team()
+async def spamls_cmd(ctx):
+    role = ctx.guild.get_role(WHITELIST_ROLE_ID)
+    if not role:
+        return await ctx.send("❌ Роль Whitelist не найдена.")
+
+    text = (
+        "Привет, у тебя нету роли @whitelist на сервере GoneX RP, "
+        "заходи или выходи. https://discord.gg/JGC7S74fhN"
+    )
+
+    # Защита от случайного запуска: подтверждение
+    await ctx.send(
+        f"⚠️ {ctx.author.mention}, рассылка пойдёт **всем участникам без роли Whitelist**.\n"
+        f"Для подтверждения напиши: `!spamls confirm`"
+    )
+
+    def check(m):
+        return m.author == ctx.author and m.channel == ctx.channel and m.content.lower() == "!spamls confirm"
+
+    try:
+        await bot.wait_for("message", timeout=30, check=check)
+    except asyncio.TimeoutError:
+        return await ctx.send("❌ Отменено (таймаут).")
+
+    await ctx.send("📨 Начинаю рассылку…")
+
+    ok = 0
+    fail = 0
+    skipped = 0
+    total = 0
+
+    for m in ctx.guild.members:
+        if m.bot:
+            skipped += 1
+            continue
+        # пропускаем тех, у кого уже есть Whitelist
+        if discord.utils.get(m.roles, id=WHITELIST_ROLE_ID):
+            skipped += 1
+            continue
+
+        total += 1
+        try:
+            await m.send(text)
+            ok += 1
+        except discord.Forbidden:
+            # закрытые ЛС
+            fail += 1
+        except discord.HTTPException:
+            fail += 1
+        except Exception:
+            fail += 1
+
+        # анти-рейт-лимит Discord (5 сообщений / 5 сек на бота — безопасно ~1/сек)
+        await asyncio.sleep(1.2)
+
+    await ctx.send(
+        f"✅ **Рассылка завершена.**\n"
+        f"📬 Отправлено: **{ok}**\n"
+        f"🚫 Ошибок (закрытые ЛС): **{fail}**\n"
+        f"⏭️ Пропущено (боты/уже с Whitelist): **{skipped}**\n"
+        f"👥 Всего обработано: **{total}**"
+    )
+
+    await bot_log(
+        f"spamls: {ctx.author.mention} — отправлено {ok}, ошибок {fail}, пропущено {skipped}"
+    )
+    audit("spamls", ctx.author.id, details=f"ok={ok} fail={fail} skip={skipped}")
+
 # ============================================================
 # ПРОЕКТ
 # ============================================================
