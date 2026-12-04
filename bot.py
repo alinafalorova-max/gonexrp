@@ -671,9 +671,7 @@ class TicketControlView(discord.ui.View):
             return await interaction.response.send_message("❌ Тикет закрыт. Сначала **🔓 Открыть**.", ephemeral=True)
         if accepted_by and accepted_by != interaction.user.id:
             return await interaction.response.send_message(f"❌ Уже взят <@{accepted_by}>.", ephemeral=True)
-        await interaction.response.defer()
-        try:
-            cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
+        await interaction.response.defer(ephemeral=False, thinking=False)
             if isinstance(cat, discord.CategoryChannel):
                 try: await interaction.channel.edit(name=f"ticket-accepted-{(num or 0):05d}", category=cat)
                 except Exception as e: print(f"[ACCEPT] edit: {e}")
@@ -701,9 +699,7 @@ class TicketControlView(discord.ui.View):
         cat = interaction.guild.get_channel(TICKET_CLOSED_CATEGORY_ID)
         if not isinstance(cat, discord.CategoryChannel):
             return await interaction.response.send_message(f"❌ Категория закрытых не найдена (ID: `{TICKET_CLOSED_CATEGORY_ID}`).", ephemeral=True)
-        await interaction.response.defer()
-        try:
-            user = interaction.guild.get_member(uid)
+        await interaction.response.defer(ephemeral=False, thinking=False)
             ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=False)
             await interaction.channel.edit(name=f"ticket-closed-{(num or 0):05d}", category=cat, overwrites=ow)
             conn = db(); c = conn.cursor()
@@ -741,7 +737,7 @@ class TicketControlView(discord.ui.View):
         cat = interaction.guild.get_channel(TICKET_FREE_CATEGORY_ID)
         if not isinstance(cat, discord.CategoryChannel):
             return await interaction.response.send_message(f"❌ Категория открытых не найдена (ID: `{TICKET_FREE_CATEGORY_ID}`).", ephemeral=True)
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=False, thinking=False)
         try:
             user = interaction.guild.get_member(uid)
             ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=True)
@@ -789,7 +785,7 @@ class TicketControlView(discord.ui.View):
             await interaction.followup.send("🗑️ Удаляю через 2 сек…")
             await bot_log(f"Тикет #{num:05d} УДАЛЁН {interaction.user.mention}")
             audit("ticket_delete", interaction.user.id, interaction.channel.id, num)
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
             try: await interaction.channel.delete()
             except Exception as e: print(f"[DELETE] {e}")
         except Exception as e:
@@ -817,7 +813,7 @@ class TicketControlView(discord.ui.View):
         if not row:
             return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
         num = row[1]
-        await interaction.response.defer()
+        await interaction.response.defer(ephemeral=False, thinking=False)
         try:
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET escalated_to = ? WHERE channel_id = ?", (CURATOR_ADMIN_ID, interaction.channel.id))
@@ -1513,63 +1509,41 @@ async def spamls_cmd(ctx):
         "заходи или выходи. https://discord.gg/JGC7S74fhN"
     )
 
-    # Защита от случайного запуска: подтверждение
     await ctx.send(
-        f"⚠️ {ctx.author.mention}, рассылка пойдёт **всем участникам без роли Whitelist**.\n"
-        f"Для подтверждения напиши: `!spamls confirm`"
+        f"⚠️ {ctx.author.mention}, рассылка пойдёт **всем без Whitelist**.\n"
+        f"Подтверди: `!spamls confirm` (30 сек)"
     )
 
     def check(m):
-        return m.author == ctx.author and m.channel == ctx.channel and m.content.lower() == "!spamls confirm"
+        return (
+            m.author.id == ctx.author.id
+            and m.channel.id == ctx.channel.id
+            and m.content.strip().lower() == "!spamls confirm"
+        )
 
     try:
         await bot.wait_for("message", timeout=30, check=check)
     except asyncio.TimeoutError:
         return await ctx.send("❌ Отменено (таймаут).")
 
-    await ctx.send("📨 Начинаю рассылку…")
-
-    ok = 0
-    fail = 0
-    skipped = 0
-    total = 0
+    msg = await ctx.send("📨 Рассылка запущена…")
+    ok = fail = skipped = 0
 
     for m in ctx.guild.members:
-        if m.bot:
+        if m.bot or discord.utils.get(m.roles, id=WHITELIST_ROLE_ID):
             skipped += 1
             continue
-        # пропускаем тех, у кого уже есть Whitelist
-        if discord.utils.get(m.roles, id=WHITELIST_ROLE_ID):
-            skipped += 1
-            continue
-
-        total += 1
         try:
             await m.send(text)
             ok += 1
-        except discord.Forbidden:
-            # закрытые ЛС
-            fail += 1
-        except discord.HTTPException:
-            fail += 1
         except Exception:
             fail += 1
-
-        # анти-рейт-лимит Discord (5 сообщений / 5 сек на бота — безопасно ~1/сек)
         await asyncio.sleep(1.2)
 
-    await ctx.send(
-        f"✅ **Рассылка завершена.**\n"
-        f"📬 Отправлено: **{ok}**\n"
-        f"🚫 Ошибок (закрытые ЛС): **{fail}**\n"
-        f"⏭️ Пропущено (боты/уже с Whitelist): **{skipped}**\n"
-        f"👥 Всего обработано: **{total}**"
-    )
-
-    await bot_log(
-        f"spamls: {ctx.author.mention} — отправлено {ok}, ошибок {fail}, пропущено {skipped}"
-    )
-    audit("spamls", ctx.author.id, details=f"ok={ok} fail={fail} skip={skipped}")
+    await msg.edit(content=(
+        f"✅ Готово. Отправлено: **{ok}**, ошибок: **{fail}**, пропущено: **{skipped}**"
+    ))
+    await bot_log(f"spamls: {ctx.author.mention} ok={ok} fail={fail} skip={skipped}")
 
 # ============================================================
 # ПРОЕКТ
