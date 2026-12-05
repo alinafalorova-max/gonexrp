@@ -563,7 +563,12 @@ TICKET_HELP_TEXT = (
 def build_ticket_overwrites(guild, user, allow_user_send=True):
     ow = {guild.default_role: discord.PermissionOverwrite(read_messages=False)}
     if user:
-        ow[user] = discord.PermissionOverwrite(read_messages=True, send_messages=allow_user_send, attach_files=allow_user_send)
+        ow[user] = discord.PermissionOverwrite(
+            read_messages=True,
+            read_message_history=True,      # ← видит историю всегда
+            send_messages=allow_user_send,
+            attach_files=allow_user_send,
+        )
     bot_member = guild.get_member(bot.user.id)
     if bot_member:
         ow[bot_member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_channels=True, manage_messages=True, manage_permissions=True)
@@ -636,7 +641,200 @@ class RatingView(discord.ui.View):
 # ============================================================
 # TicketControlView — ЕДИНСТВЕННЫЙ, БЕЗ ДУБЛЕЙ
 # ============================================================
+def _reopen_db_update(channel_id):
+    """Синхронное обновление БД в отдельном потоке — не блокирует event loop."""
+    conn = db(); c = conn.cursor()
+    c.execute("UPDATE tickets SET status='open', accepted_by=NULL WHERE channel_id=?", (channel_id,))
+    conn.commit(); conn.close()
+
+
 class TicketControlView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def on_error(self, interaction, error, item):
+        print(f"[VIEW ERROR] {getattr(item, 'custom_id', item)}: {error}")
+        import traceback; traceback.print_exc()
+        try:
+            msg = f"❌ Ошибка кнопки: `{type(error).__name__}: {error}`"
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except: pass
+
+    async def _row(self, interaction):
+        try:
+            conn = db(); c = conn.cursor()
+            c.execute("SELECT user_id, number, status, accepted_by FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+            r = c.fetchone(); conn.close(); return r
+        except Exception as e:
+            print(f"[TICKET] row error: {e}"); return None
+
+    @discord.ui.button(label="✅ Взять", style=discord.ButtonStyle.success, custom_id="ticket_accept")
+    async def accept(self, interaction, button):
+        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        row = await self._row(interaction)
+        if not row:
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        uid, num, status, accepted_by = row
+        if status == "closed":
+            return await interaction.response.send_message("❌ Тикет закрыт. Сначала **🔓 Открыть**.", ephemeral=True)
+        if accepted_by and accepted_by != interaction.user.id:
+            return await interaction.response.send_message(f"❌ Уже взят <@{accepted_by}>.", ephemeral=True)
+        try:
+            cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
+            if isinstance(cat, discord.CategoryChannel):
+                try: await interaction.channel.edit(name=f"ticket-accepted-{(num or 0):05d}", category=cat)
+                except Exception as e: print(f"[ACCEPT] edit: {e}")
+            conn = db(); c = conn.cursor()
+            c.execute("UPDATE tickets SET status='accepted', accepted_by=? WHERE channel_id=?", (interaction.user.id, interaction.channel.id))
+            conn.commit(); conn.close()
+            await interaction.response.send_message(f"✅ Взят {interaction.user.mention}.")
+            await bot_log(f"Тикет #{num:05d} взят {interaction.user.mention}")
+            audit("ticket_accept", interaction.user.id, interaction.channel.id, num)
+        except Exception as e:
+            print(f"[ACCEPT] {e}")
+            try: await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            except: pass
+
+    @discord.ui.button(label="🔒 Закрыть", style=discord.ButtonStyle.danger, custom_id="ticket_close")
+    async def close(self, interaction, button):
+        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        row = await self._row(interaction)
+        if not row:
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        uid, num, status, accepted_by = row
+        if status == "closed":
+            return await interaction.response.send_message("❌ Уже закрыт.", ephemeral=True)
+        cat = interaction.guild.get_channel(TICKET_CLOSED_CATEGORY_ID)
+        if not isinstance(cat, discord.CategoryChannel):
+            return await interaction.response.send_message(f"❌ Категория закрытых не найдена (ID: `{TICKET_CLOSED_CATEGORY_ID}`).", ephemeral=True)
+        try:
+            user = interaction.guild.get_member(uid)
+            ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=False)
+            await interaction.channel.edit(name=f"ticket-closed-{(num or 0):05d}", category=cat, overwrites=ow)
+            conn = db(); c = conn.cursor()
+            c.execute("UPDATE tickets SET status='closed', accepted_by=NULL WHERE channel_id=?", (interaction.channel.id,))
+            conn.commit(); conn.close()
+            await interaction.response.send_message(
+                "🔒 Закрыт. Автор видит историю, но писать не может. Кнопка **🔓 Открыть** вернёт доступ."
+            )
+            await bot_log(f"Тикет #{num:05d} закрыт {interaction.user.mention}")
+            audit("ticket_close", interaction.user.id, interaction.channel.id, num)
+            if user and accepted_by:
+                try:
+                    emb = discord.Embed(title="⭐ Оцените работу администратора",
+                        description="Нажмите кнопку — оценка конфиденциальна.", color=discord.Color.gold())
+                    await user.send(embed=emb, view=RatingView(accepted_by, num))
+                except: pass
+        except discord.Forbidden:
+            try: await interaction.response.send_message("❌ Нет прав. Дай боту `Manage Channels` в категории.", ephemeral=True)
+            except: pass
+        except Exception as e:
+            print(f"[CLOSE] {type(e).__name__}: {e}")
+            try: await interaction.response.send_message(f"❌ Ошибка: `{type(e).__name__}: {e}`", ephemeral=True)
+            except: pass
+
+    @discord.ui.button(label="🔓 Открыть", style=discord.ButtonStyle.primary, custom_id="ticket_reopen")
+    async def reopen_ticket(self, interaction, button):
+        row = await self._row(interaction)
+        if not row:
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        uid, num, status, accepted_by = row
+        is_owner = interaction.user.id == uid
+        is_staff = has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+        if not (is_owner or is_staff):
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        if status != "closed":
+            return await interaction.response.send_message(f"❌ Тикет не закрыт (статус: `{status}`).", ephemeral=True)
+        cat = interaction.guild.get_channel(TICKET_FREE_CATEGORY_ID)
+        if not isinstance(cat, discord.CategoryChannel):
+            return await interaction.response.send_message(f"❌ Категория открытых не найдена (ID: `{TICKET_FREE_CATEGORY_ID}`).", ephemeral=True)
+        try:
+            user = interaction.guild.get_member(uid)
+            ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=True)
+            await asyncio.gather(
+                interaction.channel.edit(name=f"ticket-A{(num or 0):05d}", category=cat, overwrites=ow),
+                asyncio.to_thread(_reopen_db_update, interaction.channel.id),
+            )
+            await interaction.response.send_message("🔓 Открыт. Тикет свободен для любого админа.")
+            emb = discord.Embed(title="🔓 Тикет открыт",
+                description=f"{user.mention if user else 'Участник'}, тикет снова активен.",
+                color=discord.Color.green())
+            await interaction.channel.send(embed=emb, view=TicketControlView())
+            await bot_log(f"Тикет #{num:05d} переоткрыт {interaction.user.mention}")
+            audit("ticket_reopen", interaction.user.id, interaction.channel.id, num)
+        except discord.Forbidden:
+            try: await interaction.response.send_message("❌ Нет прав. Дай боту `Manage Channels` в категории.", ephemeral=True)
+            except: pass
+        except Exception as e:
+            print(f"[REOPEN] {type(e).__name__}: {e}")
+            try: await interaction.response.send_message(f"❌ Ошибка: `{type(e).__name__}: {e}`", ephemeral=True)
+            except: pass
+
+    @discord.ui.button(label="🗑️ Удалить", style=discord.ButtonStyle.secondary, custom_id="ticket_delete")
+    async def delete_ticket(self, interaction, button):
+        has_delete = discord.utils.get(interaction.user.roles, id=TICKET_DELETE_ROLE_ID) is not None
+        has_admin = has_any_role(interaction.user, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+        if not (has_delete or has_admin):
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        row = await self._row(interaction)
+        if not row:
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        num = row[1]
+        try:
+            conn = db(); c = conn.cursor()
+            c.execute("DELETE FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+            c.execute("DELETE FROM ticket_notes WHERE channel_id = ?", (interaction.channel.id,))
+            conn.commit(); conn.close()
+            await interaction.response.send_message("🗑️ Удаляю…")
+            await bot_log(f"Тикет #{num:05d} УДАЛЁН {interaction.user.mention}")
+            audit("ticket_delete", interaction.user.id, interaction.channel.id, num)
+            try: await interaction.channel.delete()
+            except Exception as e: print(f"[DELETE] {e}")
+        except Exception as e:
+            print(f"[DELETE] {e}")
+            try: await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            except: pass
+
+    @discord.ui.button(label="📝 Заметка", style=discord.ButtonStyle.secondary, custom_id="ticket_note")
+    async def note(self, interaction, button):
+        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Только для админов.", ephemeral=True)
+        await interaction.response.send_modal(TicketNoteModal(interaction.channel.id))
+
+    @discord.ui.button(label="↪️ Передать", style=discord.ButtonStyle.primary, custom_id="ticket_transfer")
+    async def transfer(self, interaction, button):
+        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Только для админов.", ephemeral=True)
+        await interaction.response.send_message("Кому передать тикет?", view=TicketTransferView(interaction.channel.id), ephemeral=True)
+
+    @discord.ui.button(label="🚨 Эскалация", style=discord.ButtonStyle.danger, custom_id="ticket_escalate")
+    async def escalate(self, interaction, button):
+        if not has_any_role(interaction.user, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нет прав.", ephemeral=True)
+        row = await self._row(interaction)
+        if not row:
+            return await interaction.response.send_message("❌ Это не тикет.", ephemeral=True)
+        num = row[1]
+        try:
+            conn = db(); c = conn.cursor()
+            c.execute("UPDATE tickets SET escalated_to = ? WHERE channel_id = ?", (CURATOR_ADMIN_ID, interaction.channel.id))
+            conn.commit(); conn.close()
+            try: await interaction.channel.edit(name=f"ticket-escalated-{(num or 0):05d}")
+            except: pass
+            await interaction.response.send_message("🚨 Эскалирован куратору админов.")
+            try: await interaction.channel.send(f"<@&{CURATOR_ADMIN_ID}> — требуется вмешательство.")
+            except: pass
+            await bot_log(f"Тикет #{num:05d} ЭСКАЛИРОВАН {interaction.user.mention}")
+            audit("ticket_escalate", interaction.user.id, interaction.channel.id, num)
+        except Exception as e:
+            print(f"[ESCALATE] {e}")
+            try: await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            except: pass
     def __init__(self):
         super().__init__(timeout=None)
 
