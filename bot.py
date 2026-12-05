@@ -1497,49 +1497,6 @@ async def dmwhitelist_cmd(ctx, *, text: str):
     await ctx.send(f"✅ Рассылка: {ok} доставлено, {fail} ошибок.")
     audit("dmwhitelist", ctx.author.id, details=f"{ok}/{fail}")
 
-@bot.command(name='spamls')
-@is_project_team()
-async def spamls_cmd(ctx):
-    text = (
-        "Привет, у тебя нету роли @whitelist на сервере GoneX RP, "
-        "заходи или выходи. https://discord.gg/JGC7S74fhN"
-    )
-    await ctx.send(
-        f"⚠️ {ctx.author.mention}, рассылка пойдёт **всем без Whitelist**.\n"
-        f"Подтверди: `!spamls confirm` (30 сек)"
-    )
-
-    def check(m):
-        return (
-            m.author.id == ctx.author.id
-            and m.channel.id == ctx.channel.id
-            and m.content.strip().lower() == "!spamls confirm"
-        )
-
-    try:
-        await bot.wait_for("message", timeout=30, check=check)
-    except asyncio.TimeoutError:
-        return await ctx.send("❌ Отменено (таймаут).")
-
-    msg = await ctx.send("📨 Рассылка запущена…")
-    ok = fail = skipped = 0
-
-    for m in ctx.guild.members:
-        if m.bot or discord.utils.get(m.roles, id=WHITELIST_ROLE_ID):
-            skipped += 1
-            continue
-        try:
-            await m.send(text)
-            ok += 1
-        except Exception:
-            fail += 1
-        await asyncio.sleep(1.2)
-
-    await msg.edit(content=(
-        f"✅ Готово. Отправлено: **{ok}**, ошибок: **{fail}**, пропущено: **{skipped}**"
-    ))
-    await bot_log(f"spamls: {ctx.author.mention} ok={ok} fail={fail} skip={skipped}")
-
 # ============================================================
 # ПРОЕКТ
 # ============================================================
@@ -2365,6 +2322,36 @@ async def help_project(ctx):
         "📋 Полный список — `!panel`"
     ), color=discord.Color.purple())
     await ctx.send(embed=e)
+
+@bot.command(name='spamls')
+@is_project_team()
+async def spamls_cmd(ctx):
+    text = (
+        "Привет, у тебя нету роли @whitelist на сервере GoneX RP, "
+        "заходи или выходи. https://discord.gg/JGC7S74fhN"
+    )
+    await ctx.send(f"⚠️ {ctx.author.mention}, подтверди: `!spamls confirm` (30 сек)")
+
+    def check(m):
+        return m.author.id == ctx.author.id and m.content.strip().lower() == "!spamls confirm"
+
+    try:
+        await bot.wait_for("message", timeout=30, check=check)
+    except asyncio.TimeoutError:
+        return await ctx.send("❌ Отменено.")
+
+    msg = await ctx.send("📨 Рассылка запущена…")
+    ok = fail = skipped = 0
+    for m in ctx.guild.members:
+        if m.bot or discord.utils.get(m.roles, id=WHITELIST_ROLE_ID):
+            skipped += 1
+            continue
+        try:
+            await m.send(text); ok += 1
+        except Exception: fail += 1
+        await asyncio.sleep(1.2)
+
+    await msg.edit(content=f"✅ Отправлено: {ok}, ошибок: {fail}, пропущено: {skipped}")
 
 # ============================================================
 # ЗАПУСК
