@@ -871,6 +871,7 @@ class TicketView(discord.ui.View):
                 else:
                     c.execute("DELETE FROM tickets WHERE channel_id = ?", (ch_id,)); conn.commit()
 
+
             c.execute("INSERT OR IGNORE INTO ticket_counter (id, last_number) VALUES (1, 0)")
             c.execute("UPDATE ticket_counter SET last_number = last_number + 1 WHERE id = 1")
             c.execute("SELECT last_number FROM ticket_counter WHERE id = 1")
