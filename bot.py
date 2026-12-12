@@ -8,6 +8,14 @@ import sqlite3, random, os, re, asyncio
 from pathlib import Path
 from datetime import datetime, timedelta
 
+import sys as _sys
+
+def _print_exc_safe():
+    """Печатает traceback только если реально есть активное исключение."""
+    if _sys.exc_info()[0] is not None:
+        import traceback
+        traceback.print_exc()
+
 # ============================================================
 # КОНФИГУРАЦИЯ
 # ============================================================
@@ -222,6 +230,45 @@ def curator_user_check():
 def evm_check():
     async def p(ctx): return has_any_role(ctx.author, [EVENT_MASTER_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
     return commands.check(p)
+
+# ============================================================
+# БЕЗОПАСНОЕ РЕДАКТИРОВАНИЕ КАНАЛА (защита от 429)
+# ============================================================
+_CHANNEL_EDIT_LOCKS = {}  # channel_id -> asyncio.Lock
+
+async def safe_channel_edit(channel, **kwargs):
+    """
+    Редактирует канал с защитой от 429 (2 edit / 10 мин на канал).
+    Не редактирует, если все переданные поля уже совпадают.
+    """
+    # 1) Пропускаем edit, если менять нечего
+    need = False
+    if "name" in kwargs and channel.name != kwargs["name"]:
+        need = True
+    if "category" in kwargs and channel.category != kwargs["category"]:
+        need = True
+    if "topic" in kwargs and getattr(channel, "topic", None) != kwargs["topic"]:
+        need = True
+    if "overwrites" in kwargs:
+        need = True  # overwrites сравнить сложно — доверяем вызову
+    if not need:
+        return channel
+
+    lock = _CHANNEL_EDIT_LOCKS.setdefault(channel.id, asyncio.Lock())
+    async with lock:
+        for attempt in range(3):
+            try:
+                return await channel.edit(**kwargs)
+            except discord.HTTPException as e:
+                if e.status == 429:
+                    retry = getattr(e, "retry_after", 5) or 5
+                    wait = min(retry, 60)  # не спим 8 минут
+                    print(f"[EDIT] 429 на канале {channel.id}, ждём {wait:.0f}с (попытка {attempt+1}/3)")
+                    await asyncio.sleep(wait)
+                    continue
+                raise
+        print(f"[EDIT] Не удалось отредактировать канал {channel.id} после 3 попыток")
+        return None
 
 def parse_duration(s):
     m = re.match(r'^(\d+)([smhd])$', s.strip().lower())
@@ -780,8 +827,11 @@ class TicketControlView(discord.ui.View):
         try:
             cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
             if isinstance(cat, discord.CategoryChannel):
-                try: await interaction.channel.edit(name=f"ticket-accepted-{(num or 0):05d}", category=cat)
-                except Exception as e: print(f"[ACCEPT] edit: {e}")
+                await safe_channel_edit(
+                interaction.channel,
+                name=f"ticket-accepted-{(num or 0):05d}",
+                category=cat,
+                )
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET status='accepted', accepted_by=? WHERE channel_id=?", (interaction.user.id, interaction.channel.id))
             conn.commit(); conn.close()
@@ -808,8 +858,13 @@ class TicketControlView(discord.ui.View):
             return await interaction.response.send_message(f"❌ Категория закрытых не найдена (ID: `{TICKET_CLOSED_CATEGORY_ID}`).", ephemeral=True)
         try:
             user = interaction.guild.get_member(uid)
-            ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=False)
-            await interaction.channel.edit(name=f"ticket-closed-{(num or 0):05d}", category=cat, overwrites=ow)
+        ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=False)
+        await safe_channel_edit(
+            interaction.channel,
+            name=f"ticket-closed-{(num or 0):05d}",
+            category=cat,
+            overwrites=ow,
+        )
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET status='closed', accepted_by=NULL WHERE channel_id=?", (interaction.channel.id,))
             conn.commit(); conn.close()
@@ -851,7 +906,12 @@ class TicketControlView(discord.ui.View):
             user = interaction.guild.get_member(uid)
             ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=True)
             await asyncio.gather(
-                interaction.channel.edit(name=f"ticket-A{(num or 0):05d}", category=cat, overwrites=ow),
+                safe_channel_edit(
+                    interaction.channel,
+                    name=f"ticket-A{(num or 0):05d}",
+                    category=cat,
+                    overwrites=ow,
+                ),
                 asyncio.to_thread(_reopen_db_update, interaction.channel.id),
             )
             await interaction.response.send_message("🔓 Открыт. Тикет свободен для любого админа.")
@@ -1409,9 +1469,14 @@ async def close_ticket(ctx):
         conn.close(); return await ctx.send("❌ Категория 'закрытые' не найдена.")
     user = ctx.guild.get_member(uid)
     ow = build_ticket_overwrites(ctx.guild, user, allow_user_send=False)
-    try: await ctx.channel.edit(name=f"ticket-closed-{(num or 0):05d}", category=cat, overwrites=ow)
-    except Exception as e:
-        conn.close(); return await ctx.send(f"❌ {e}")
+    result = await safe_channel_edit(
+        ctx.channel,
+        name=f"ticket-closed-{(num or 0):05d}",
+        category=cat,
+        overwrites=ow,
+    )
+    if result is None:
+        conn.close(); return await ctx.send("❌ Не удалось закрыть тикет (rate limit). Попробуйте позже.")
     c.execute("UPDATE tickets SET status='closed', accepted_by=NULL WHERE channel_id=?", (ctx.channel.id,))
     conn.commit(); conn.close()
     await ctx.send("🔒 Закрыт.")
