@@ -8,14 +8,6 @@ import sqlite3, random, os, re, asyncio
 from pathlib import Path
 from datetime import datetime, timedelta
 
-import sys as _sys
-
-def _print_exc_safe():
-    """Печатает traceback только если реально есть активное исключение."""
-    if _sys.exc_info()[0] is not None:
-        import traceback
-        traceback.print_exc()
-
 # ============================================================
 # КОНФИГУРАЦИЯ
 # ============================================================
@@ -311,7 +303,8 @@ async def on_command_error(ctx, error):
         except: pass
         return
     print(f"[ERROR] {ctx.command}: {error}")
-    import traceback; traceback.print_exc()
+    print(f"[ERROR] {ctx.command}: {error}")
+    _print_exc_safe()
 
 # ============================================================
 # ФОНОВЫЕ ЗАДАЧИ
@@ -795,7 +788,8 @@ class TicketControlView(discord.ui.View):
 
     async def on_error(self, interaction, error, item):
         print(f"[VIEW ERROR] {getattr(item, 'custom_id', item)}: {error}")
-        import traceback; traceback.print_exc()
+        print(f"[ERROR] {ctx.command}: {error}")
+        _print_exc_safe()
         try:
             msg = f"❌ Ошибка кнопки: `{type(error).__name__}: {error}`"
             if interaction.response.is_done():
@@ -864,7 +858,7 @@ class TicketControlView(discord.ui.View):
             name=f"ticket-closed-{(num or 0):05d}",
             category=cat,
             overwrites=ow,
-        )
+    )
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET status='closed', accepted_by=NULL WHERE channel_id=?", (interaction.channel.id,))
             conn.commit(); conn.close()
@@ -1049,7 +1043,8 @@ class TicketView(discord.ui.View):
             audit("ticket_create", user.id, ch.id, num)
         except Exception as e:
             print(f"[OPEN] {e}")
-            import traceback; traceback.print_exc()
+            print(f"[ERROR] {ctx.command}: {error}")
+            _print_exc_safe()
             try:
                 if not interaction.response.is_done():
                     await interaction.response.send_message(f"❌ Ошибка: {e}", ephemeral=True)
