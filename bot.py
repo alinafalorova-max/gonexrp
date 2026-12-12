@@ -442,13 +442,13 @@ async def on_member_update(before, after):
 @bot.command(name='rpk')
 @admin_check()
 async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указана"):
-    """RPK — Role Play Kill: снимает Whitelist и пишет в лог-канал."""
+    """RPK — Role Play Kill: персонаж убит по РП. Снимает Whitelist, НЕ кикает."""
     if member.id == ctx.author.id:
         return await ctx.send("❌ Нельзя применить к себе.")
     if member.id == bot.user.id:
         return await ctx.send("❌ Нельзя применить к боту.")
 
-    # 1) Снять Whitelist
+    # 1) Снять Whitelist (персонаж мёртв — играть не может)
     wl_role = ctx.guild.get_role(WHITELIST_ROLE_ID)
     had_wl = wl_role and discord.utils.get(member.roles, id=WHITELIST_ROLE_ID)
     if had_wl:
@@ -463,11 +463,12 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
         try:
             emb = discord.Embed(
                 title="💀 RPK — Role Play Kill",
+                description=f"Персонаж {member.mention} убит по РП.",
                 color=discord.Color.dark_red(),
                 timestamp=datetime.utcnow(),
             )
-            emb.add_field(name="Кого", value=f"{member.mention} (`{member.id}`)", inline=True)
-            emb.add_field(name="Кто", value=ctx.author.mention, inline=True)
+            emb.add_field(name="Персонаж", value=f"{member.mention} (`{member.id}`)", inline=True)
+            emb.add_field(name="Убил", value=ctx.author.mention, inline=True)
             emb.add_field(name="Причина", value=reason, inline=False)
             emb.add_field(name="Whitelist", value="снят ✅" if had_wl else "отсутствовал ⚠️", inline=True)
             emb.set_footer(text="GoneX RP • RPK System")
@@ -475,11 +476,11 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
         except Exception as e:
             print(f"[RPK] лог не отправлен: {e}")
 
-    # 3) Ответ в чат
+    # 3) Ответ в чат (человек ОСТАЁТСЯ на сервере)
     if had_wl:
-        await ctx.send(f"💀 {member.mention} получил **RPK**. Whitelist снят. Причина: **{reason}**")
+        await ctx.send(f"💀 {member.mention} — персонаж убит по РП (**RPK**). Whitelist снят. Причина: **{reason}**")
     else:
-        await ctx.send(f"⚠️ {member.mention} получил **RPK**, но Whitelist у него и так не было. Причина: **{reason}**")
+        await ctx.send(f"⚠️ {member.mention} — **RPK**, но Whitelist у него и так не было. Причина: **{reason}**")
 
     await bot_log(f"RPK: {ctx.author.mention} → {member.mention} | {reason}")
     audit("rpk", ctx.author.id, member.id, reason)
