@@ -442,70 +442,47 @@ async def on_member_update(before, after):
 @bot.command(name='rpk')
 @admin_check()
 async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указана"):
-    """RP Kick — снимает Whitelist, меняет ник на RPK, кикает и логирует."""
+    """RPK — Role Play Kill: снимает Whitelist и пишет в лог-канал."""
     if member.id == ctx.author.id:
         return await ctx.send("❌ Нельзя применить к себе.")
-    if member.top_role >= ctx.author.top_role and ctx.author.id != ctx.guild.owner_id:
-        return await ctx.send("❌ Нельзя применить к пользователю с равной или высшей ролью.")
     if member.id == bot.user.id:
         return await ctx.send("❌ Нельзя применить к боту.")
 
-    old_nick = member.display_name
-    new_nick = f"RPK {old_nick}"[:32]  # лимит Discord — 32 символа
-
     # 1) Снять Whitelist
     wl_role = ctx.guild.get_role(WHITELIST_ROLE_ID)
-    if wl_role and discord.utils.get(member.roles, id=WHITELIST_ROLE_ID):
+    had_wl = wl_role and discord.utils.get(member.roles, id=WHITELIST_ROLE_ID)
+    if had_wl:
         try:
             await member.remove_roles(wl_role, reason=f"RPK by {ctx.author}: {reason}")
         except Exception as e:
             print(f"[RPK] не удалось снять Whitelist: {e}")
 
-    # 2) Сменить ник
-    try:
-        await member.edit(nick=new_nick, reason=f"RPK by {ctx.author}: {reason}")
-    except Exception as e:
-        print(f"[RPK] не удалось сменить ник: {e}")
-
-    # 3) Лог-сообщение в канал ДО кика (пока mention ещё валиден)
+    # 2) Лог в канал
     log_ch = bot.get_channel(RPK_LOG_CHANNEL_ID)
     if log_ch:
         try:
             emb = discord.Embed(
-                title="👢 RPK — RP Kick",
-                description=f"{member.mention} был кикнут с сервера.",
-                color=discord.Color.red(),
+                title="💀 RPK — Role Play Kill",
+                color=discord.Color.dark_red(),
                 timestamp=datetime.utcnow(),
             )
-            emb.add_field(name="Наказанный", value=f"{member} (`{member.id}`)", inline=True)
-            emb.add_field(name="Администратор", value=ctx.author.mention, inline=True)
+            emb.add_field(name="Кого", value=f"{member.mention} (`{member.id}`)", inline=True)
+            emb.add_field(name="Кто", value=ctx.author.mention, inline=True)
             emb.add_field(name="Причина", value=reason, inline=False)
-            emb.add_field(name="Ник изменён", value=f"`{old_nick}` → `{new_nick}`", inline=False)
+            emb.add_field(name="Whitelist", value="снят ✅" if had_wl else "отсутствовал ⚠️", inline=True)
             emb.set_footer(text="GoneX RP • RPK System")
-            await log_ch.send(content=member.mention, embed=emb)
+            await log_ch.send(embed=emb)
         except Exception as e:
             print(f"[RPK] лог не отправлен: {e}")
 
-    # 4) DM наказанному (до кика)
-    try:
-        await member.send(
-            f"⚠️ Вы были кикнуты с сервера **{ctx.guild.name}**.\n"
-            f"**Причина:** {reason}\n"
-            f"**Администратор:** {ctx.author}"
-        )
-    except:
-        pass
+    # 3) Ответ в чат
+    if had_wl:
+        await ctx.send(f"💀 {member.mention} получил **RPK**. Whitelist снят. Причина: **{reason}**")
+    else:
+        await ctx.send(f"⚠️ {member.mention} получил **RPK**, но Whitelist у него и так не было. Причина: **{reason}**")
 
-    # 5) Кик
-    try:
-        await member.kick(reason=f"RPK by {ctx.author}: {reason}")
-        await ctx.send(f"👢 {member.mention} получил RPK. Причина: **{reason}**")
-        await bot_log(f"RPK: {ctx.author.mention} кикнул {member} ({member.id}) | {reason}")
-        audit("rpk", ctx.author.id, member.id, reason)
-    except discord.Forbidden:
-        await ctx.send("❌ Нет прав кикнуть (роль бота ниже роли пользователя).")
-    except Exception as e:
-        await ctx.send(f"❌ Ошибка кика: `{type(e).__name__}: {e}`")
+    await bot_log(f"RPK: {ctx.author.mention} → {member.mention} | {reason}")
+    audit("rpk", ctx.author.id, member.id, reason)
 
 # ============================================================
 # ВОЙС
