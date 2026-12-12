@@ -1277,7 +1277,7 @@ async def profile(ctx, member: discord.Member = None):
 
 @bot.command(name='blackjack')
 async def blackjack(ctx, bet: int = 10):
-    if bet < 1 or bet > 100: return await ctx.send("❌ Ставка 1–100$.")
+    if bet < 1 or bet > 100000: return await ctx.send("❌ Ставка 1–100000$.")
     if get_balance(ctx.author.id) < bet: return await ctx.send("❌ Мало денег.")
     deck = list(range(2, 12)) * 4
     random.shuffle(deck)
