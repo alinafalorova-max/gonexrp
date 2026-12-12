@@ -7,7 +7,12 @@ from discord.ext import commands
 import sqlite3, random, os, re, asyncio
 from pathlib import Path
 from datetime import datetime, timedelta
+import sys as _sys
 
+def _print_exc_safe():
+    if _sys.exc_info()[0] is not None:
+        import traceback
+        traceback.print_exc()
 # ============================================================
 # КОНФИГУРАЦИЯ
 # ============================================================
@@ -303,9 +308,7 @@ async def on_command_error(ctx, error):
         except: pass
         return
     print(f"[ERROR] {ctx.command}: {error}")
-    print(f"[ERROR] {ctx.command}: {error}")
     _print_exc_safe()
-
 # ============================================================
 # ФОНОВЫЕ ЗАДАЧИ
 # ============================================================
@@ -788,7 +791,6 @@ class TicketControlView(discord.ui.View):
 
     async def on_error(self, interaction, error, item):
         print(f"[VIEW ERROR] {getattr(item, 'custom_id', item)}: {error}")
-        print(f"[ERROR] {ctx.command}: {error}")
         _print_exc_safe()
         try:
             msg = f"❌ Ошибка кнопки: `{type(error).__name__}: {error}`"
@@ -819,12 +821,11 @@ class TicketControlView(discord.ui.View):
         if accepted_by and accepted_by != interaction.user.id:
             return await interaction.response.send_message(f"❌ Уже взят <@{accepted_by}>.", ephemeral=True)
         try:
-            cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
             if isinstance(cat, discord.CategoryChannel):
                 await safe_channel_edit(
-                interaction.channel,
-                name=f"ticket-accepted-{(num or 0):05d}",
-                category=cat,
+                    interaction.channel,
+                    name=f"ticket-accepted-{(num or 0):05d}",
+                    category=cat,
                 )
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET status='accepted', accepted_by=? WHERE channel_id=?", (interaction.user.id, interaction.channel.id))
@@ -852,13 +853,13 @@ class TicketControlView(discord.ui.View):
             return await interaction.response.send_message(f"❌ Категория закрытых не найдена (ID: `{TICKET_CLOSED_CATEGORY_ID}`).", ephemeral=True)
         try:
             user = interaction.guild.get_member(uid)
-        ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=False)
-        await safe_channel_edit(
-            interaction.channel,
-            name=f"ticket-closed-{(num or 0):05d}",
-            category=cat,
-            overwrites=ow,
-    )
+            ow = build_ticket_overwrites(interaction.guild, user, allow_user_send=False)
+            await safe_channel_edit(
+                interaction.channel,
+                name=f"ticket-closed-{(num or 0):05d}",
+                category=cat,
+                overwrites=ow,
+            )
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET status='closed', accepted_by=NULL WHERE channel_id=?", (interaction.channel.id,))
             conn.commit(); conn.close()
@@ -1043,7 +1044,6 @@ class TicketView(discord.ui.View):
             audit("ticket_create", user.id, ch.id, num)
         except Exception as e:
             print(f"[OPEN] {e}")
-            print(f"[ERROR] {ctx.command}: {error}")
             _print_exc_safe()
             try:
                 if not interaction.response.is_done():
