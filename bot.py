@@ -442,13 +442,16 @@ async def on_member_update(before, after):
 @bot.command(name='rpk')
 @admin_check()
 async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указана"):
-    """RPK — Role Play Kill: персонаж убит по РП. Снимает Whitelist, НЕ кикает."""
+    """RPK — Role Play Kill: Whitelist снять, ник → RPK, баланс → DEFAULT_BALANCE. НЕ кикает."""
     if member.id == ctx.author.id:
         return await ctx.send("❌ Нельзя применить к себе.")
     if member.id == bot.user.id:
         return await ctx.send("❌ Нельзя применить к боту.")
 
-    # 1) Снять Whitelist (персонаж мёртв — играть не может)
+    old_nick = member.display_name
+    new_nick = f"RPK {old_nick}"[:32]
+
+    # 1) Снять Whitelist
     wl_role = ctx.guild.get_role(WHITELIST_ROLE_ID)
     had_wl = wl_role and discord.utils.get(member.roles, id=WHITELIST_ROLE_ID)
     if had_wl:
@@ -457,7 +460,22 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
         except Exception as e:
             print(f"[RPK] не удалось снять Whitelist: {e}")
 
-    # 2) Лог в канал
+    # 2) Сменить ник на RPK <старый>
+    try:
+        await member.edit(nick=new_nick, reason=f"RPK by {ctx.author}: {reason}")
+    except Exception as e:
+        print(f"[RPK] не удалось сменить ник: {e}")
+
+    # 3) Обнулить баланс до DEFAULT_BALANCE
+    try:
+        conn = db(); c = conn.cursor()
+        c.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, ?)", (member.id, DEFAULT_BALANCE))
+        c.execute("UPDATE users SET balance = ? WHERE user_id = ?", (DEFAULT_BALANCE, member.id))
+        conn.commit(); conn.close()
+    except Exception as e:
+        print(f"[RPK] не удалось обнулить баланс: {e}")
+
+    # 4) Лог в канал
     log_ch = bot.get_channel(RPK_LOG_CHANNEL_ID)
     if log_ch:
         try:
@@ -471,19 +489,23 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
             emb.add_field(name="Убил", value=ctx.author.mention, inline=True)
             emb.add_field(name="Причина", value=reason, inline=False)
             emb.add_field(name="Whitelist", value="снят ✅" if had_wl else "отсутствовал ⚠️", inline=True)
+            emb.add_field(name="Ник", value=f"`{old_nick}` → `{new_nick}`", inline=False)
+            emb.add_field(name="Баланс", value=f"→ **{DEFAULT_BALANCE}$**", inline=True)
             emb.set_footer(text="GoneX RP • RPK System")
             await log_ch.send(embed=emb)
         except Exception as e:
             print(f"[RPK] лог не отправлен: {e}")
 
-    # 3) Ответ в чат (человек ОСТАЁТСЯ на сервере)
-    if had_wl:
-        await ctx.send(f"💀 {member.mention} — персонаж убит по РП (**RPK**). Whitelist снят. Причина: **{reason}**")
-    else:
-        await ctx.send(f"⚠️ {member.mention} — **RPK**, но Whitelist у него и так не было. Причина: **{reason}**")
-
-    await bot_log(f"RPK: {ctx.author.mention} → {member.mention} | {reason}")
-    audit("rpk", ctx.author.id, member.id, reason)
+    # 5) Ответ в чат
+    await ctx.send(
+        f"💀 {member.mention} — **RPK**. "
+        f"Whitelist: {'снят' if had_wl else 'не было'} · "
+        f"Ник → `{new_nick}` · "
+        f"Баланс → **{DEFAULT_BALANCE}$** · "
+        f"Причина: **{reason}**"
+    )
+    await bot_log(f"RPK: {ctx.author.mention} → {member.mention} | {reason} | nick={new_nick} | balance→{DEFAULT_BALANCE}")
+    audit("rpk", ctx.author.id, member.id, f"{reason} | nick→{new_nick} | balance→{DEFAULT_BALANCE}")
 
 # ============================================================
 # ВОЙС
