@@ -1680,6 +1680,33 @@ async def dmwhitelist_cmd(ctx, *, text: str):
     await ctx.send(f"✅ Рассылка: {ok} доставлено, {fail} ошибок.")
     audit("dmwhitelist", ctx.author.id, details=f"{ok}/{fail}")
 
+@bot.command(name='dmnowhitelist')
+@is_project_team()
+async def dmnowhitelist_cmd(ctx, *, text: str):
+    """Рассылка в DM всем участникам БЕЗ роли Whitelist."""
+    role = ctx.guild.get_role(WHITELIST_ROLE_ID)
+    if not role:
+        return await ctx.send("❌ Роль Whitelist не найдена.")
+    ok = 0; fail = 0; skipped_bots = 0
+    targets = [m for m in ctx.guild.members
+               if not m.bot and role not in m.roles]
+    if not targets:
+        return await ctx.send("ℹ️ Нет участников без Whitelist.")
+    msg = await ctx.send(f"📨 Рассылка **{len(targets)}** участникам без Whitelist…")
+    for m in targets:
+        try:
+            await m.send(text)
+            ok += 1
+        except discord.Forbidden:
+            fail += 1
+        except Exception:
+            fail += 1
+        # анти-rate-limit: Discord DM ~5 сообщений/сек
+        await asyncio.sleep(0.25)
+    await msg.edit(content=f"✅ Рассылка: **{ok}** доставлено, **{fail}** ошибок (закрытые ЛС).")
+    await bot_log(f"dmnowhitelist: {ctx.author.mention} → {ok} доставлено, {fail} ошибок")
+    audit("dmnowhitelist", ctx.author.id, details=f"{ok}/{fail}")
+
 # ============================================================
 # ПРОЕКТ
 # ============================================================
