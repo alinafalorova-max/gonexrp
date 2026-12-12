@@ -43,6 +43,7 @@ TICKET_ACCEPTED_CATEGORY_ID = 1577610738007150612
 TICKET_CLOSED_CATEGORY_ID   = 1446587460510285926
 HEARING_CHANNEL_ID     = 1445796989748121600
 BOT_LOG_CHANNEL_ID     = 1577611945622904913
+RPK_LOG_CHANNEL_ID = 1284954104237658273
 
 VOICE_TRIGGER_ID       = 1279890756701655112
 VOICE_CATEGORY_ID      = 1278790272461049866
@@ -368,6 +369,100 @@ async def on_member_join(member):
     except: pass
     await bot_log(f"Новый участник: {member.mention} ({member.id})")
     audit("member_join", member.id)
+
+@bot.event
+async def on_member_remove(member):
+    try:
+        conn = db(); c = conn.cursor()
+        c.execute("UPDATE users SET balance = ? WHERE user_id = ?", (DEFAULT_BALANCE, member.id))
+        conn.commit(); conn.close()
+        await bot_log(f"Участник ушёл: {member} ({member.id}) — баланс обнулён до {DEFAULT_BALANCE}$")
+        audit("member_leave_balance_reset", member.id, details=f"balance -> {DEFAULT_BALANCE}")
+    except Exception as e:
+        print(f"[MEMBER_REMOVE] {e}")
+
+@bot.event
+async def on_member_update(before, after):
+    try:
+        # Проверяем, была ли роль Whitelist снята
+        had_wl = discord.utils.get(before.roles, id=WHITELIST_ROLE_ID) is not None
+        has_wl = discord.utils.get(after.roles, id=WHITELIST_ROLE_ID) is not None
+        if had_wl and not has_wl:
+            conn = db(); c = conn.cursor()
+            c.execute("UPDATE users SET balance = ? WHERE user_id = ?", (DEFAULT_BALANCE, after.id))
+            conn.commit(); conn.close()
+            await bot_log(f"С {after.mention} снята роль Whitelist — баланс обнулён до {DEFAULT_BALANCE}$")
+            audit("whitelist_removed_balance_reset", after.id, details=f"balance -> {DEFAULT_BALANCE}")
+    except Exception as e:
+        print(f"[MEMBER_UPDATE] {e}")
+
+@bot.command(name='rpk')
+@admin_check()
+async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указана"):
+    """RP Kick — снимает Whitelist, меняет ник на RPK, кикает и логирует."""
+    if member.id == ctx.author.id:
+        return await ctx.send("❌ Нельзя применить к себе.")
+    if member.top_role >= ctx.author.top_role and ctx.author.id != ctx.guild.owner_id:
+        return await ctx.send("❌ Нельзя применить к пользователю с равной или высшей ролью.")
+    if member.id == bot.user.id:
+        return await ctx.send("❌ Нельзя применить к боту.")
+
+    old_nick = member.display_name
+    new_nick = f"RPK {old_nick}"[:32]  # лимит Discord — 32 символа
+
+    # 1) Снять Whitelist
+    wl_role = ctx.guild.get_role(WHITELIST_ROLE_ID)
+    if wl_role and discord.utils.get(member.roles, id=WHITELIST_ROLE_ID):
+        try:
+            await member.remove_roles(wl_role, reason=f"RPK by {ctx.author}: {reason}")
+        except Exception as e:
+            print(f"[RPK] не удалось снять Whitelist: {e}")
+
+    # 2) Сменить ник
+    try:
+        await member.edit(nick=new_nick, reason=f"RPK by {ctx.author}: {reason}")
+    except Exception as e:
+        print(f"[RPK] не удалось сменить ник: {e}")
+
+    # 3) Лог-сообщение в канал ДО кика (пока mention ещё валиден)
+    log_ch = bot.get_channel(RPK_LOG_CHANNEL_ID)
+    if log_ch:
+        try:
+            emb = discord.Embed(
+                title="👢 RPK — RP Kick",
+                description=f"{member.mention} был кикнут с сервера.",
+                color=discord.Color.red(),
+                timestamp=datetime.utcnow(),
+            )
+            emb.add_field(name="Наказанный", value=f"{member} (`{member.id}`)", inline=True)
+            emb.add_field(name="Администратор", value=ctx.author.mention, inline=True)
+            emb.add_field(name="Причина", value=reason, inline=False)
+            emb.add_field(name="Ник изменён", value=f"`{old_nick}` → `{new_nick}`", inline=False)
+            emb.set_footer(text="GoneX RP • RPK System")
+            await log_ch.send(content=member.mention, embed=emb)
+        except Exception as e:
+            print(f"[RPK] лог не отправлен: {e}")
+
+    # 4) DM наказанному (до кика)
+    try:
+        await member.send(
+            f"⚠️ Вы были кикнуты с сервера **{ctx.guild.name}**.\n"
+            f"**Причина:** {reason}\n"
+            f"**Администратор:** {ctx.author}"
+        )
+    except:
+        pass
+
+    # 5) Кик
+    try:
+        await member.kick(reason=f"RPK by {ctx.author}: {reason}")
+        await ctx.send(f"👢 {member.mention} получил RPK. Причина: **{reason}**")
+        await bot_log(f"RPK: {ctx.author.mention} кикнул {member} ({member.id}) | {reason}")
+        audit("rpk", ctx.author.id, member.id, reason)
+    except discord.Forbidden:
+        await ctx.send("❌ Нет прав кикнуть (роль бота ниже роли пользователя).")
+    except Exception as e:
+        await ctx.send(f"❌ Ошибка кика: `{type(e).__name__}: {e}`")
 
 # ============================================================
 # ВОЙС
@@ -961,6 +1056,7 @@ class PanelSelect(discord.ui.Select):
                 "**🔇 Модерация:** `!mute @user 10m`, `!unmute`, `!clear 20`\n"
                 "**👔 Смена:** `!duty start`, `!duty end`, `!dutylist`\n"
                 "**🎫 Тикеты:** `!ticketmanager`, `!ticketstats`, `!closeticket`, `!deleteticket`, `!ticketnotes`, `!checkticket`, `!acceptticket`, `!deacceptticket`\n\n"
+                "**👢 RP-кик:** `!rpk @user Причина` — снимает Whitelist, ник → RPK, кик + лог в канал\n"
                 "**Кнопки в тикете:** ✅ Взять · 🔒 Закрыть · 🔓 Открыть · 🗑️ Удалить · 📝 Заметка · ↪️ Передать · 🚨 Эскалация"
             ),
             "project": (
@@ -1457,6 +1553,28 @@ async def sm_give(ctx, member: discord.Member, amount: int, *, reason: str = "н
     update_balance(member.id, amount)
     await ctx.send(f"✅ {ctx.author.mention} выдал **{amount}$** {member.mention}. {reason}")
     audit("smgive", ctx.author.id, member.id, f"{amount}$")
+
+@bot.command(name='smtake')
+async def sm_take(ctx, member: discord.Member, amount: int, *, reason: str = "не указана"):
+    if not has_any_role(ctx.author, [S_MEMBER_ROLE_ID, PROJECT_ROLE_ID]):
+        return await ctx.send("❌ Только S-Member или Проект.")
+    if amount <= 0:
+        return await ctx.send("❌ Сумма должна быть > 0.")
+    bal = get_balance(member.id)
+    if bal < amount:
+        # забираем сколько есть, но предупреждаем
+        update_balance(member.id, -bal)
+        await ctx.send(
+            f"⚠️ {ctx.author.mention} забрал **{bal}$** у {member.mention} "
+            f"(запрошено {amount}$, на счёте было только {bal}$). {reason}"
+        )
+        await bot_log(f"smtake: {ctx.author.mention} → {member.mention} | снято {bal}$ (запрос {amount}$)")
+        audit("smtake", ctx.author.id, member.id, f"{bal}$/{amount}$: {reason}")
+        return
+    update_balance(member.id, -amount)
+    await ctx.send(f"💸 {ctx.author.mention} забрал **{amount}$** у {member.mention}. {reason}")
+    await bot_log(f"smtake: {ctx.author.mention} → {member.mention} | -{amount}$")
+    audit("smtake", ctx.author.id, member.id, f"{amount}$: {reason}")
 
 @bot.command(name='wipe')
 async def wipe_cmd(ctx, confirm: str = ""):
