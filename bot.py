@@ -821,6 +821,7 @@ class TicketControlView(discord.ui.View):
         if accepted_by and accepted_by != interaction.user.id:
             return await interaction.response.send_message(f"❌ Уже взят <@{accepted_by}>.", ephemeral=True)
         try:
+            cat = interaction.guild.get_channel(TICKET_ACCEPTED_CATEGORY_ID)
             if isinstance(cat, discord.CategoryChannel):
                 await safe_channel_edit(
                     interaction.channel,
