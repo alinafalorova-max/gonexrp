@@ -1,72 +1,14 @@
 # ============================================================
-# GoneX RP Bot — ФИНАЛЬНАЯ ВЕРСИЯ (без дублей, с defer)
-# Python 3.10+ | discord.py 2.x
+# bot.py — точка входа GoneX RP Bot
 # ============================================================
 import discord
 from discord.ext import commands
-import sqlite3, random, os, re, asyncio
-from pathlib import Path
+import sqlite3, random, asyncio
 from datetime import datetime, timedelta
-import sys as _sys
 
-def _print_exc_safe():
-    if _sys.exc_info()[0] is not None:
-        import traceback
-        traceback.print_exc()
-# ============================================================
-# КОНФИГУРАЦИЯ
-# ============================================================
-TOKEN = os.getenv('DISCORD_BOT_TOKEN')
-DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = DATA_DIR / "gonex.db"
-
-PROJECT_ROLE_ID        = 1278072174548353147
-S_MEMBER_ROLE_ID       = 1284968024075665439
-CURATOR_SYS_ID         = 1282623971447144489
-CURATOR_USER_ID        = 1488247323203997837
-CURATOR_ADMIN_ID       = 1281265642028400725
-ADMIN_ROLE_ID          = 1284959545570885662
-WHITELIST_ROLE_ID      = 1278361077947564052
-EVENT_MASTER_ROLE_ID   = 1280956031999938582
-VIP_ROLE_ID            = 1336280746494656553
-
-ROLE_BRC               = 1446875450428100618
-ROLE_AS                = 1487683459064397865
-ROLE_KANG              = 1279202397847294075
-
-LEADER_SYS_ID          = 1279754694507364362
-DEPUTY_SYS_ID          = 1443547131980943390
-LEADER_USER_ID         = 1444545796434296872
-DEPUTY_USER_ID         = 1577301026455691304
-USER_FACTION_ROLE_ID   = 1444545729656787075
-
-WARN_LOG_CHANNEL_ID    = 1281290944385126433
-CONTRACT_CHANNEL_ID    = 1577307162315726928
-TICKET_FREE_CATEGORY_ID     = 1284952913973739520
-TICKET_ACCEPTED_CATEGORY_ID = 1577610738007150612
-TICKET_CLOSED_CATEGORY_ID   = 1446587460510285926
-HEARING_CHANNEL_ID     = 1445796989748121600
-BOT_LOG_CHANNEL_ID     = 1577611945622904913
-RPK_LOG_CHANNEL_ID = 1284954104237658273
-
-VOICE_TRIGGER_ID       = 1279890756701655112
-VOICE_CATEGORY_ID      = 1278790272461049866
-TICKET_DELETE_ROLE_ID  = 1284968166979539015
-
-WEEKLY_TOP_CHANNEL_ID  = 1278070369219121174
-FACTION_NEWS_CHANNEL_ID= 1443547890185277541
-
-ADMIN_REPORT_CHANNEL_ID = BOT_LOG_CHANNEL_ID
-SHADOW_ROLE_ID = None
-
-DEFAULT_BALANCE = 100
-
-FACTIONS = {
-    "brc":  {"name": "Снежные Барсы", "role": ROLE_BRC,  "emoji": "🐆"},
-    "as":   {"name": "Ас-Сайф",       "role": ROLE_AS,   "emoji": "🗡️"},
-    "kang": {"name": "KANG",          "role": ROLE_KANG, "emoji": "🔥"},
-}
+from config import *
+from database import *
+from helpers import *
 
 # ============================================================
 # БОТ
@@ -77,217 +19,6 @@ intents.members = True
 bot = commands.Bot(command_prefix='!', intents=intents, help_command=None)
 
 temp_voices = {}
-
-# ============================================================
-# БД
-# ============================================================
-def db(): return sqlite3.connect(DB_PATH)
-
-def init_db():
-    conn = db(); c = conn.cursor()
-    c.execute('CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, balance INTEGER DEFAULT 100, last_daily TEXT DEFAULT NULL, weekly_msgs INTEGER DEFAULT 0, weekly_reset TEXT DEFAULT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS factions (name TEXT PRIMARY KEY, balance INTEGER DEFAULT 0)')
-    c.execute('CREATE TABLE IF NOT EXISTS warns (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, mod_id INTEGER, reason TEXT, active BOOLEAN DEFAULT 1, created_at TEXT DEFAULT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS contracts (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, reward INTEGER, taken_by INTEGER DEFAULT NULL, message_id INTEGER DEFAULT NULL, completed BOOLEAN DEFAULT 0)')
-    c.execute('CREATE TABLE IF NOT EXISTS wars (id INTEGER PRIMARY KEY AUTOINCREMENT, leader1 INTEGER, leader2 INTEGER, territory TEXT DEFAULT NULL, active BOOLEAN DEFAULT 1)')
-    c.execute('CREATE TABLE IF NOT EXISTS ticket_counter (id INTEGER PRIMARY KEY, last_number INTEGER DEFAULT 0)')
-    c.execute('CREATE TABLE IF NOT EXISTS tickets (channel_id INTEGER PRIMARY KEY, user_id INTEGER, number INTEGER, status TEXT, accepted_by INTEGER DEFAULT NULL, created_at TEXT DEFAULT NULL, escalated_to INTEGER DEFAULT NULL)')
-    c.execute('CREATE TABLE IF NOT EXISTS user_faction_info (id INTEGER PRIMARY KEY, name TEXT DEFAULT \'Пользовательская фракция\', description TEXT DEFAULT \'Описание не задано.\')')
-    c.execute('CREATE TABLE IF NOT EXISTS ticket_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER, author_id INTEGER, note TEXT, created_at TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS admin_ratings (id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER, user_id INTEGER, ticket_id INTEGER, rating INTEGER, comment TEXT, created_at TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS duty_log (id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER, started_at TEXT, ended_at TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS admin_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter_id INTEGER, admin_id INTEGER, reason TEXT, status TEXT DEFAULT \'open\', created_at TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS faction_events (id INTEGER PRIMARY KEY AUTOINCREMENT, faction TEXT, creator_id INTEGER, name TEXT, active BOOLEAN DEFAULT 1, created_at TEXT)')
-    c.execute('CREATE TABLE IF NOT EXISTS faction_event_participants (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, user_id INTEGER, joined_at TEXT, UNIQUE(event_id, user_id))')
-    c.execute('CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, actor_id INTEGER, target_id INTEGER, details TEXT, created_at TEXT)')
-
-    def _cols(t):
-        c.execute(f"PRAGMA table_info({t})")
-        return {r[1] for r in c.fetchall()}
-    def _add(t, col, sql):
-        if col not in _cols(t):
-            try: c.execute(sql)
-            except Exception as e: print(f"[MIGRATE] {t}.{col}: {e}")
-
-    _add("tickets", "created_at",   "ALTER TABLE tickets ADD COLUMN created_at TEXT DEFAULT NULL")
-    _add("tickets", "accepted_by",  "ALTER TABLE tickets ADD COLUMN accepted_by INTEGER DEFAULT NULL")
-    _add("tickets", "status",       "ALTER TABLE tickets ADD COLUMN status TEXT DEFAULT 'open'")
-    _add("tickets", "number",       "ALTER TABLE tickets ADD COLUMN number INTEGER DEFAULT 0")
-    _add("tickets", "user_id",      "ALTER TABLE tickets ADD COLUMN user_id INTEGER DEFAULT 0")
-    _add("tickets", "escalated_to", "ALTER TABLE tickets ADD COLUMN escalated_to INTEGER DEFAULT NULL")
-    _add("contracts", "completed",  "ALTER TABLE contracts ADD COLUMN completed BOOLEAN DEFAULT 0")
-    _add("users", "last_daily",     "ALTER TABLE users ADD COLUMN last_daily TEXT DEFAULT NULL")
-    _add("users", "weekly_msgs",    "ALTER TABLE users ADD COLUMN weekly_msgs INTEGER DEFAULT 0")
-    _add("users", "weekly_reset",   "ALTER TABLE users ADD COLUMN weekly_reset TEXT DEFAULT NULL")
-    _add("warns", "created_at",     "ALTER TABLE warns ADD COLUMN created_at TEXT DEFAULT NULL")
-
-    # фикс старых тикетов с NULL number
-    try: c.execute("UPDATE tickets SET number = 0 WHERE number IS NULL")
-    except: pass
-
-    conn.commit(); conn.close()
-    print("[DB] Инициализация OK")
-
-def audit(typ, actor_id, target_id=None, details=""):
-    try:
-        conn = db(); c = conn.cursor()
-        c.execute("INSERT INTO audit_log (type, actor_id, target_id, details, created_at) VALUES (?, ?, ?, ?, ?)",
-                  (typ, actor_id, target_id, details, datetime.utcnow().isoformat()))
-        conn.commit(); conn.close()
-    except Exception as e: print(f"[AUDIT] {e}")
-
-def get_balance(u):
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, ?)", (u, DEFAULT_BALANCE))
-    c.execute("SELECT balance FROM users WHERE user_id = ?", (u,))
-    r = c.fetchone()[0]; conn.commit(); conn.close(); return r
-
-def update_balance(u, a):
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, ?)", (u, DEFAULT_BALANCE))
-    c.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (a, u))
-    conn.commit(); conn.close()
-
-def get_faction_balance(n):
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO factions (name, balance) VALUES (?, 0)", (n,))
-    c.execute("SELECT balance FROM factions WHERE name = ?", (n,))
-    r = c.fetchone()[0]; conn.commit(); conn.close(); return r
-
-def update_faction_balance(n, a):
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO factions (name, balance) VALUES (?, 0)", (n,))
-    c.execute("UPDATE factions SET balance = balance + ? WHERE name = ?", (a, n))
-    conn.commit(); conn.close()
-
-def get_user_faction_info():
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO user_faction_info (id) VALUES (1)")
-    c.execute("SELECT name, description FROM user_faction_info WHERE id = 1")
-    r = c.fetchone(); conn.commit(); conn.close(); return r
-
-def set_user_faction_info(name=None, description=None):
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT OR IGNORE INTO user_faction_info (id) VALUES (1)")
-    if name is not None: c.execute("UPDATE user_faction_info SET name = ? WHERE id = 1", (name,))
-    if description is not None: c.execute("UPDATE user_faction_info SET description = ? WHERE id = 1", (description,))
-    conn.commit(); conn.close()
-
-# ============================================================
-# ЛОГИ / ПРОВЕРКИ / ХЕЛПЕРЫ
-# ============================================================
-async def bot_log(text):
-    ch = bot.get_channel(BOT_LOG_CHANNEL_ID)
-    if ch:
-        try: await ch.send(f"📋 {text}")
-        except: pass
-
-async def faction_news(text, embed=None):
-    ch = bot.get_channel(FACTION_NEWS_CHANNEL_ID)
-    if ch:
-        try:
-            if embed: await ch.send(embed=embed)
-            else: await ch.send(text)
-        except: pass
-
-def has_any_role(m, ids):
-    if m is None: return False
-    roles = getattr(m, "roles", None)
-    if roles is None: return False
-    return any(discord.utils.get(roles, id=i) for i in ids)
-
-def has_role(rid):
-    async def p(ctx): return has_any_role(ctx.author, [rid])
-    return commands.check(p)
-
-def has_any_of(*role_ids):
-    async def p(ctx): return has_any_role(ctx.author, list(role_ids))
-    return commands.check(p)
-
-def is_project_team():
-    async def p(ctx): return has_any_role(ctx.author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
-    return commands.check(p)
-
-def admin_check():
-    async def p(ctx): return has_any_role(ctx.author, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
-    return commands.check(p)
-
-def curator_admin_check():
-    async def p(ctx): return has_any_role(ctx.author, [CURATOR_ADMIN_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
-    return commands.check(p)
-
-def curator_sys_check():
-    async def p(ctx): return has_any_role(ctx.author, [CURATOR_SYS_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
-    return commands.check(p)
-
-def curator_user_check():
-    async def p(ctx): return has_any_role(ctx.author, [CURATOR_USER_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
-    return commands.check(p)
-
-def evm_check():
-    async def p(ctx): return has_any_role(ctx.author, [EVENT_MASTER_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
-    return commands.check(p)
-
-# ============================================================
-# БЕЗОПАСНОЕ РЕДАКТИРОВАНИЕ КАНАЛА (защита от 429)
-# ============================================================
-_CHANNEL_EDIT_LOCKS = {}  # channel_id -> asyncio.Lock
-
-async def safe_channel_edit(channel, **kwargs):
-    """
-    Редактирует канал с защитой от 429 (2 edit / 10 мин на канал).
-    Не редактирует, если все переданные поля уже совпадают.
-    """
-    # 1) Пропускаем edit, если менять нечего
-    need = False
-    if "name" in kwargs and channel.name != kwargs["name"]:
-        need = True
-    if "category" in kwargs and channel.category != kwargs["category"]:
-        need = True
-    if "topic" in kwargs and getattr(channel, "topic", None) != kwargs["topic"]:
-        need = True
-    if "overwrites" in kwargs:
-        need = True  # overwrites сравнить сложно — доверяем вызову
-    if not need:
-        return channel
-
-    lock = _CHANNEL_EDIT_LOCKS.setdefault(channel.id, asyncio.Lock())
-    async with lock:
-        for attempt in range(3):
-            try:
-                return await channel.edit(**kwargs)
-            except discord.HTTPException as e:
-                if e.status == 429:
-                    retry = getattr(e, "retry_after", 5) or 5
-                    wait = min(retry, 60)  # не спим 8 минут
-                    print(f"[EDIT] 429 на канале {channel.id}, ждём {wait:.0f}с (попытка {attempt+1}/3)")
-                    await asyncio.sleep(wait)
-                    continue
-                raise
-        print(f"[EDIT] Не удалось отредактировать канал {channel.id} после 3 попыток")
-        return None
-
-def parse_duration(s):
-    m = re.match(r'^(\d+)([smhd])$', s.strip().lower())
-    if not m: return None
-    val, unit = int(m.group(1)), m.group(2)
-    return val * {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}[unit]
-
-def in_faction(member, key):
-    if key == "user": return discord.utils.get(member.roles, id=USER_FACTION_ROLE_ID) is not None
-    return discord.utils.get(member.roles, id=FACTIONS[key]["role"]) is not None
-
-def is_faction_leader(member, key):
-    if key == "user": return discord.utils.get(member.roles, id=LEADER_USER_ID) is not None
-    return discord.utils.get(member.roles, id=LEADER_SYS_ID) is not None and in_faction(member, key)
-
-def is_faction_deputy(member, key):
-    if key == "user": return discord.utils.get(member.roles, id=DEPUTY_USER_ID) is not None
-    return discord.utils.get(member.roles, id=DEPUTY_SYS_ID) is not None and in_faction(member, key)
-
-def faction_name(key):
-    if key == "user": return get_user_faction_info()[0]
-    return FACTIONS[key]["name"]
 
 # ============================================================
 # ОБРАБОТЧИК ОШИБОК
@@ -309,6 +40,7 @@ async def on_command_error(ctx, error):
         return
     print(f"[ERROR] {ctx.command}: {error}")
     _print_exc_safe()
+
 # ============================================================
 # ФОНОВЫЕ ЗАДАЧИ
 # ============================================================
@@ -427,7 +159,6 @@ async def on_member_remove(member):
 @bot.event
 async def on_member_update(before, after):
     try:
-        # Проверяем, была ли роль Whitelist снята
         had_wl = discord.utils.get(before.roles, id=WHITELIST_ROLE_ID) is not None
         has_wl = discord.utils.get(after.roles, id=WHITELIST_ROLE_ID) is not None
         if had_wl and not has_wl:
@@ -439,10 +170,12 @@ async def on_member_update(before, after):
     except Exception as e:
         print(f"[MEMBER_UPDATE] {e}")
 
+# ============================================================
+# RPK
+# ============================================================
 @bot.command(name='rpk')
 @admin_check()
 async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указана"):
-    """RPK — Role Play Kill: Whitelist снять, ник → RPK, баланс → DEFAULT_BALANCE. НЕ кикает."""
     if member.id == ctx.author.id:
         return await ctx.send("❌ Нельзя применить к себе.")
     if member.id == bot.user.id:
@@ -451,7 +184,6 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
     old_nick = member.display_name
     new_nick = f"RPK {old_nick}"[:32]
 
-    # 1) Снять Whitelist
     wl_role = ctx.guild.get_role(WHITELIST_ROLE_ID)
     had_wl = wl_role and discord.utils.get(member.roles, id=WHITELIST_ROLE_ID)
     if had_wl:
@@ -460,13 +192,11 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
         except Exception as e:
             print(f"[RPK] не удалось снять Whitelist: {e}")
 
-    # 2) Сменить ник на RPK <старый>
     try:
         await member.edit(nick=new_nick, reason=f"RPK by {ctx.author}: {reason}")
     except Exception as e:
         print(f"[RPK] не удалось сменить ник: {e}")
 
-    # 3) Обнулить баланс до DEFAULT_BALANCE
     try:
         conn = db(); c = conn.cursor()
         c.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES (?, ?)", (member.id, DEFAULT_BALANCE))
@@ -475,7 +205,6 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
     except Exception as e:
         print(f"[RPK] не удалось обнулить баланс: {e}")
 
-    # 4) Лог в канал
     log_ch = bot.get_channel(RPK_LOG_CHANNEL_ID)
     if log_ch:
         try:
@@ -496,7 +225,6 @@ async def rpk_cmd(ctx, member: discord.Member, *, reason: str = "не указа
         except Exception as e:
             print(f"[RPK] лог не отправлен: {e}")
 
-    # 5) Ответ в чат
     await ctx.send(
         f"💀 {member.mention} — **RPK**. "
         f"Whitelist: {'снят' if had_wl else 'не было'} · "
@@ -683,27 +411,14 @@ class VoiceControlView(discord.ui.View):
         await interaction.response.send_modal(VoiceDescModal(vc))
 
 # ============================================================
-# ТИКЕТЫ
+# ТИКЕТЫ — ВЬЮ/МОДАЛКИ
 # ============================================================
-TICKET_HELP_TEXT = (
-    "# 🎫 Добро пожаловать в ваш тикет!\n\n"
-    "**Инструкция:**\n"
-    "1. Ознакомьтесь с каналами <#1278079345067425883> и <#1283008960705724437>.\n"
-    "2. Скопируйте форму прохода из <#1279891904032669888>.\n"
-    "3. Заполните анкету в <#1284953074292490312>.\n\n"
-    "**Далее:**\n"
-    "• Опишите суть вопроса в этом канале.\n"
-    "• Дождитесь ответа администратора.\n\n"
-    "**Кнопки:** ✅ Взять · 🔒 Закрыть · 🔓 Открыть · 🗑️ Удалить\n"
-    "📝 Заметка · ↪️ Передать · 🚨 Эскалация"
-)
-
 def build_ticket_overwrites(guild, user, allow_user_send=True):
     ow = {guild.default_role: discord.PermissionOverwrite(read_messages=False)}
     if user:
         ow[user] = discord.PermissionOverwrite(
             read_messages=True,
-            read_message_history=True,      # ← видит историю всегда
+            read_message_history=True,
             send_messages=allow_user_send,
             attach_files=allow_user_send,
         )
@@ -776,19 +491,14 @@ class RatingView(discord.ui.View):
     @discord.ui.button(label="⭐", style=discord.ButtonStyle.danger, custom_id="rate_1")
     async def r1(self, i, b): await self._save(i, 1)
 
-# ============================================================
-# TicketControlView — ЕДИНСТВЕННЫЙ, БЕЗ ДУБЛЕЙ
-# ============================================================
 def _reopen_db_update(channel_id):
     conn = db(); c = conn.cursor()
     c.execute("UPDATE tickets SET status='open', accepted_by=NULL WHERE channel_id=?", (channel_id,))
     conn.commit(); conn.close()
 
-
 class TicketControlView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
-
     async def on_error(self, interaction, error, item):
         print(f"[VIEW ERROR] {getattr(item, 'custom_id', item)}: {error}")
         _print_exc_safe()
@@ -799,7 +509,6 @@ class TicketControlView(discord.ui.View):
             else:
                 await interaction.response.send_message(msg, ephemeral=True)
         except: pass
-
     async def _row(self, interaction):
         try:
             conn = db(); c = conn.cursor()
@@ -864,9 +573,7 @@ class TicketControlView(discord.ui.View):
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET status='closed', accepted_by=NULL WHERE channel_id=?", (interaction.channel.id,))
             conn.commit(); conn.close()
-            await interaction.response.send_message(
-                "🔒 Закрыт. Автор видит историю, но писать не может. Кнопка **🔓 Открыть** вернёт доступ."
-            )
+            await interaction.response.send_message("🔒 Закрыт. Автор видит историю, но писать не может. Кнопка **🔓 Открыть** вернёт доступ.")
             await bot_log(f"Тикет #{num:05d} закрыт {interaction.user.mention}")
             audit("ticket_close", interaction.user.id, interaction.channel.id, num)
             if user and accepted_by:
@@ -986,9 +693,6 @@ class TicketControlView(discord.ui.View):
             try: await interaction.response.send_message(f"❌ {e}", ephemeral=True)
             except: pass
 
-# ============================================================
-# TicketView — панель «Открыть тикет»
-# ============================================================
 class TicketView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -1623,7 +1327,6 @@ async def sm_take(ctx, member: discord.Member, amount: int, *, reason: str = "н
         return await ctx.send("❌ Сумма должна быть > 0.")
     bal = get_balance(member.id)
     if bal < amount:
-        # забираем сколько есть, но предупреждаем
         update_balance(member.id, -bal)
         await ctx.send(
             f"⚠️ {ctx.author.mention} забрал **{bal}$** у {member.mention} "
@@ -1684,11 +1387,10 @@ async def dmwhitelist_cmd(ctx, *, text: str):
 @bot.command(name='dmnowhitelist')
 @is_project_team()
 async def dmnowhitelist_cmd(ctx, *, text: str):
-    """Рассылка в DM всем участникам БЕЗ роли Whitelist."""
     role = ctx.guild.get_role(WHITELIST_ROLE_ID)
     if not role:
         return await ctx.send("❌ Роль Whitelist не найдена.")
-    ok = 0; fail = 0; skipped_bots = 0
+    ok = 0; fail = 0
     targets = [m for m in ctx.guild.members
                if not m.bot and role not in m.roles]
     if not targets:
@@ -1698,11 +1400,8 @@ async def dmnowhitelist_cmd(ctx, *, text: str):
         try:
             await m.send(text)
             ok += 1
-        except discord.Forbidden:
-            fail += 1
         except Exception:
             fail += 1
-        # анти-rate-limit: Discord DM ~5 сообщений/сек
         await asyncio.sleep(0.25)
     await msg.edit(content=f"✅ Рассылка: **{ok}** доставлено, **{fail}** ошибок (закрытые ЛС).")
     await bot_log(f"dmnowhitelist: {ctx.author.mention} → {ok} доставлено, {fail} ошибок")
