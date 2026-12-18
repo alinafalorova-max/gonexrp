@@ -26,6 +26,35 @@ def init_db():
     c.execute('CREATE TABLE IF NOT EXISTS faction_event_participants (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, user_id INTEGER, joined_at TEXT, UNIQUE(event_id, user_id))')
     c.execute('CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, actor_id INTEGER, target_id INTEGER, details TEXT, created_at TEXT)')
 
+    # --- НОВОЕ: кланы (пользовательские фракции) ---
+    c.execute('''CREATE TABLE IF NOT EXISTS custom_factions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE NOT NULL,
+        description TEXT DEFAULT 'Описание не задано.',
+        role_id INTEGER DEFAULT NULL,
+        leader_id INTEGER DEFAULT NULL,
+        deputy_id INTEGER DEFAULT NULL,
+        balance INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT NULL
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS faction_invites (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        faction_id INTEGER,
+        user_id INTEGER,
+        invited_by INTEGER,
+        created_at TEXT,
+        UNIQUE(faction_id, user_id)
+    )''')
+
+    # --- НОВОЕ: захваченные точки ---
+    c.execute('''CREATE TABLE IF NOT EXISTS captured_points (
+        point TEXT PRIMARY KEY,
+        faction_id INTEGER,
+        leader_id INTEGER,
+        captured_at TEXT,
+        last_reward TEXT
+    )''')
+
     def _cols(t):
         c.execute(f"PRAGMA table_info({t})")
         return {r[1] for r in c.fetchall()}
