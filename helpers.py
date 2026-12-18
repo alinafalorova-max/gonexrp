@@ -119,3 +119,19 @@ def faction_name(key):
     from database import get_user_faction_info
     if key == "user": return get_user_faction_info()[0]
     return FACTIONS[key]["name"]
+
+def user_command_channel_only():
+    """Разрешает команду только в #чат-команд для обычных пользователей."""
+    from config import COMMANDS_CHANNEL_ID, ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, \
+        CURATOR_SYS_ID, CURATOR_USER_ID, CURATOR_ADMIN_ID, EVENT_MASTER_ROLE_ID, TICKET_DELETE_ROLE_ID
+    async def predicate(ctx):
+        if has_any_role(ctx.author, [
+            ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID,
+            CURATOR_SYS_ID, CURATOR_USER_ID, CURATOR_ADMIN_ID,
+            EVENT_MASTER_ROLE_ID, TICKET_DELETE_ROLE_ID,
+        ]):
+            return True
+        if ctx.channel.id == COMMANDS_CHANNEL_ID:
+            return True
+        raise commands.CheckFailure("only_commands_channel")
+    return commands.check(predicate)
