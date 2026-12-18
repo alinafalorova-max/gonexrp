@@ -25,7 +25,16 @@ def init_db():
     c.execute('CREATE TABLE IF NOT EXISTS faction_events (id INTEGER PRIMARY KEY AUTOINCREMENT, faction TEXT, creator_id INTEGER, name TEXT, active BOOLEAN DEFAULT 1, created_at TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS faction_event_participants (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, user_id INTEGER, joined_at TEXT, UNIQUE(event_id, user_id))')
     c.execute('CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, actor_id INTEGER, target_id INTEGER, details TEXT, created_at TEXT)')
-
+    
+    c.execute('''CREATE TABLE IF NOT EXISTS admin_warns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        mod_id INTEGER,
+        reason TEXT,
+        active BOOLEAN DEFAULT 1,
+        created_at TEXT DEFAULT NULL
+    )''')
+    
     # --- НОВОЕ: кланы (пользовательские фракции) ---
     c.execute('''CREATE TABLE IF NOT EXISTS custom_factions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
