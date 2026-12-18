@@ -157,6 +157,7 @@ async def on_ready():
         bot.add_view(TicketView())
         bot.add_view(TicketControlView())
         bot.add_view(VoiceControlView())
+        bot.add_view(RadioPanelView())
         print('[READY] Views OK')
     except Exception as e: print(f'[READY] Views ошибка: {e}')
     try:
@@ -855,14 +856,12 @@ class PanelSelect(discord.ui.Select):
                 "**🎫 Тикеты:**\n"
                 "`!tickethelp` — инструкция\n"
                 "`!rate_ticket` — оценка админа\n\n"
-                "**📻 Рации:**\n"
-                "`!r200` — рация 200 Гц (Whitelist)\n"
-                "`!r190` — рация 190 Гц (KANG)\n\n"
+                "**📻 Рации:** `!r200panel` — создать панель раций (закрепи)\n"
                 f"**🎙️ Войс:** зайди в <#{VOICE_TRIGGER_ID}>"
             ),
             "admin": (
                 "🛡️ **Администратор**\n\n"
-                "**⚠️ Варны:** `!warn`, `!remwarn`, `!warns`, `!history`\n"
+                "**⚠️ Варны админам/лидерам:** `!awarn` (панель) · `!awarns` · `!ahistory @user`\n"
                 "**🔇 Модерация:** `!mute @user 10m`, `!unmute`, `!clear 20`\n"
                 "**👔 Смена:** `!duty start`, `!duty end`, `!dutylist`\n"
                 "**🎫 Тикеты:** `!ticketmanager`, `!ticketstats`, `!closeticket`, `!deleteticket`, `!ticketnotes`, `!checkticket`, `!acceptticket`, `!deacceptticket`\n\n"
@@ -900,7 +899,7 @@ class PanelSelect(discord.ui.Select):
             "ca": (
                 "🧑‍⚖️ **Куратор админов**\n\n"
                 "`!caaddadmin @user`, `!caremadmin @user`, `!calistadmin`\n"
-                "`!cawarn @user Причина`, `!caremwarn @user Причина`\n"
+                "**⚠️ Варны (0/5):** `!awarn` (панель) · `!awarns` · `!ahistory @user` · `!aremovewarn @user`\n"
                 "`!admincheck @user` — досье\n"
                 "`!adminstats` — топ по оценкам\n"
                 "`!admin_of_the_week` — админ недели\n"
@@ -1075,16 +1074,12 @@ async def saper(ctx):
         update_balance(ctx.author.id, 50)
 
 # ============================================================
-# РАЦИИ !r200 / !r190 — панель + антиспам
+# РАЦИИ — статичная панель (как ticketmanager)
 # ============================================================
 import time
 
-_RADIO_COOLDOWN_CMD = {}     # user_id -> timestamp последнего вызова команды
 _RADIO_COOLDOWN_SEND = {}    # user_id -> timestamp последней отправки
-
-RADIO_CMD_COOLDOWN = 15      # сек между вызовами !r200 / !r190
-RADIO_SEND_COOLDOWN = 10     # сек между отправками сообщений
-
+RADIO_SEND_COOLDOWN = 10     # сек между отправками
 
 class RadioModal(discord.ui.Modal):
     def __init__(self, freq: str, channel_id: int, title: str):
@@ -1107,7 +1102,6 @@ class RadioModal(discord.ui.Modal):
         self.add_item(self.img_input)
 
     async def on_submit(self, interaction):
-        # антиспам на отправку
         now = time.time()
         last = _RADIO_COOLDOWN_SEND.get(interaction.user.id, 0)
         if now - last < RADIO_SEND_COOLDOWN:
@@ -1141,65 +1135,53 @@ class RadioModal(discord.ui.Modal):
             await interaction.response.send_message(f"❌ Ошибка отправки: {e}", ephemeral=True)
 
 
-class RadioView(discord.ui.View):
-    def __init__(self, freq: str, channel_id: int, title: str):
-        super().__init__(timeout=300)
-        self.freq = freq
-        self.channel_id = channel_id
-        self.title = title
+class RadioPanelView(discord.ui.View):
+    """Статичная панель — кнопки для 200Гц и 190Гц. timeout=None, чтобы жила после перезапуска."""
+    def __init__(self):
+        super().__init__(timeout=None)
 
-    @discord.ui.button(label="✍️ Написать", style=discord.ButtonStyle.primary)
-    async def write(self, interaction, button):
-        # ЛЮБОЙ может нажать (проверка роли — в самой команде, а тут только антиспам)
+    async def _check_cooldown(self, interaction) -> bool:
         now = time.time()
         last = _RADIO_COOLDOWN_SEND.get(interaction.user.id, 0)
         if now - last < RADIO_SEND_COOLDOWN:
             wait = RADIO_SEND_COOLDOWN - (now - last)
-            return await interaction.response.send_message(
+            await interaction.response.send_message(
                 f"⏳ Подождите **{wait:.1f}с** перед следующей отправкой.", ephemeral=True
             )
-        await interaction.response.send_modal(
-            RadioModal(self.freq, self.channel_id, self.title)
-        )
+            return False
+        return True
+
+    @discord.ui.button(label="📻 200 Гц (Whitelist)", style=discord.ButtonStyle.primary, custom_id="radio_200")
+    async def radio_200(self, interaction, button):
+        if not has_any_role(interaction.user, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нужна роль Whitelist.", ephemeral=True)
+        if not await self._check_cooldown(interaction):
+            return
+        await interaction.response.send_modal(RadioModal("200", R200_CHANNEL_ID, "Рация 200Гц"))
+
+    @discord.ui.button(label="📻 190 Гц (KANG)", style=discord.ButtonStyle.danger, custom_id="radio_190")
+    async def radio_190(self, interaction, button):
+        if not has_any_role(interaction.user, [ROLE_KANG, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нужна роль KANG.", ephemeral=True)
+        if not await self._check_cooldown(interaction):
+            return
+        await interaction.response.send_modal(RadioModal("190", R190_CHANNEL_ID, "Рация 190Гц"))
 
 
-@bot.command(name='r200')
-@user_command_channel_only()
-async def r200_cmd(ctx):
-    if not has_any_role(ctx.author, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-        return await ctx.send("❌ Нужна роль Whitelist.")
-    # антиспам на саму команду
-    now = time.time()
-    last = _RADIO_COOLDOWN_CMD.get(ctx.author.id, 0)
-    if now - last < RADIO_CMD_COOLDOWN:
-        wait = RADIO_CMD_COOLDOWN - (now - last)
-        return await ctx.send(f"⏳ Подождите **{wait:.1f}с** перед повторным вызовом.", delete_after=5)
-    _RADIO_COOLDOWN_CMD[ctx.author.id] = now
-
-    await ctx.send(
-        "📻 Рация 200 Гц — нажмите кнопку:",
-        view=RadioView("200", R200_CHANNEL_ID, "Рация 200Гц"),
-        delete_after=120,
+@bot.command(name='r200panel')
+@admin_check()
+async def r200panel_cmd(ctx):
+    """Создаёт статичную панель раций (для закрепа в канале)."""
+    emb = discord.Embed(
+        title="📻 Рации GoneX RP",
+        description=(
+            "Нажмите на кнопку ниже, чтобы отправить сообщение на нужной частоте.\n\n"
+            "• **200 Гц** — доступ: Whitelist\n"
+            "• **190 Гц** — доступ: KANG"
+        ),
+        color=discord.Color.gold(),
     )
-
-
-@bot.command(name='r190')
-@user_command_channel_only()
-async def r190_cmd(ctx):
-    if not has_any_role(ctx.author, [ROLE_KANG, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-        return await ctx.send("❌ Нужна роль KANG.")
-    now = time.time()
-    last = _RADIO_COOLDOWN_CMD.get(ctx.author.id, 0)
-    if now - last < RADIO_CMD_COOLDOWN:
-        wait = RADIO_CMD_COOLDOWN - (now - last)
-        return await ctx.send(f"⏳ Подождите **{wait:.1f}с** перед повторным вызовом.", delete_after=5)
-    _RADIO_COOLDOWN_CMD[ctx.author.id] = now
-
-    await ctx.send(
-        "📻 Рация 190 Гц — нажмите кнопку:",
-        view=RadioView("190", R190_CHANNEL_ID, "Рация 190Гц"),
-        delete_after=120,
-    )
+    await ctx.send(embed=emb, view=RadioPanelView())
 
 # ============================================================
 # АДМИН
@@ -2005,36 +1987,6 @@ async def ca_rem(ctx, m: discord.Member):
         audit("caremadmin", ctx.author.id, m.id)
     except Exception as e: await ctx.send(f"❌ {e}")
 
-@bot.command(name='cawarn')
-@curator_admin_check()
-async def ca_warn(ctx, member: discord.Member, *, reason: str):
-    max_w = 5 if discord.utils.get(member.roles, id=VIP_ROLE_ID) else 3
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT INTO warns (user_id, mod_id, reason, created_at) VALUES (?, ?, ?, ?)",
-              (member.id, ctx.author.id, reason, datetime.utcnow().isoformat()))
-    conn.commit()
-    c.execute("SELECT COUNT(*) FROM warns WHERE user_id = ? AND active = 1", (member.id,))
-    cnt = c.fetchone()[0]; conn.close()
-    ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
-    if ch: await ch.send(f"Админ {ctx.author.mention} выдал варн админу {member.mention}\n\"{reason}\"\n{cnt}/{max_w}")
-    if cnt >= max_w:
-        try: await member.remove_roles(ctx.guild.get_role(ADMIN_ROLE_ID), reason=f"{max_w} варнов")
-        except: pass
-        await ctx.send(f"🚫 {member.mention} снят с админа ({cnt}/{max_w}).")
-    else:
-        await ctx.send(f"⚠️ {member.mention} — варн ({cnt}/{max_w}). {reason}")
-    audit("cawarn", ctx.author.id, member.id, reason)
-
-@bot.command(name='caremwarn')
-@curator_admin_check()
-async def ca_remwarn(ctx, member: discord.Member, *, reason: str = "не указана"):
-    conn = db(); c = conn.cursor()
-    c.execute("SELECT id FROM warns WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1", (member.id,))
-    row = c.fetchone()
-    if not row: conn.close(); return await ctx.send(f"❌ У {member.mention} нет варнов.")
-    c.execute("UPDATE warns SET active = 0 WHERE id = ?", (row[0],)); conn.commit(); conn.close()
-    await ctx.send(f"✅ С {member.mention} снят варн. {reason}")
-
 @bot.command(name='calistadmin')
 @curator_admin_check()
 async def ca_listadmin(ctx):
@@ -2049,7 +2001,7 @@ async def admincheck_cmd(ctx, member: discord.Member = None):
     c.execute("SELECT COUNT(*) FROM admin_ratings WHERE admin_id = ?", (member.id,)); ratings_cnt = c.fetchone()[0] or 0
     c.execute("SELECT AVG(rating) FROM admin_ratings WHERE admin_id = ?", (member.id,)); avg = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM tickets WHERE accepted_by = ? AND status IN ('closed','accepted')", (member.id,)); tickets_closed = c.fetchone()[0] or 0
-    c.execute("SELECT COUNT(*) FROM warns WHERE user_id = ? AND active = 1", (member.id,)); warns_active = c.fetchone()[0] or 0
+    c.execute("SELECT COUNT(*) FROM admin_warns WHERE user_id = ? AND active = 1", (member.id,)); warns_active = c.fetchone()[0] or 0
     c.execute("SELECT started_at, ended_at FROM duty_log WHERE admin_id = ?", (member.id,)); duty_rows = c.fetchall()
     total_secs = 0
     for st, en in duty_rows:
@@ -2061,7 +2013,7 @@ async def admincheck_cmd(ctx, member: discord.Member = None):
     e = discord.Embed(title=f"🧑‍⚖️ Досье: {member.display_name}", color=discord.Color.blurple())
     e.set_thumbnail(url=member.display_avatar.url)
     e.add_field(name="🎫 Тикетов закрыто", value=str(tickets_closed), inline=True)
-    e.add_field(name="⚠️ Активных варнов", value=str(warns_active), inline=True)
+    e.add_field(name="⚠️ Варны", value=f"{warns_active}/{MAX_ADMIN_WARNS}", inline=True)
     e.add_field(name="⭐ Оценок", value=f"{ratings_cnt} (ср. {round(avg, 1) if avg else '—'})", inline=True)
     e.add_field(name="⏱️ В сменах", value=f"{round(total_secs/3600, 1)} ч", inline=True)
     e.add_field(name="📅 В команде с", value=member.joined_at.strftime('%d.%m.%Y') if member.joined_at else "—", inline=True)
@@ -2139,6 +2091,143 @@ async def closereport_cmd(ctx, report_id: int):
     conn.commit(); conn.close()
     await ctx.send(f"✅ Жалоба #{report_id} закрыта.")
     audit("report_close", ctx.author.id, details=str(report_id))
+
+# ============================================================
+# ВАРНЫ АДМИНОВ / ЛИДЕРОВ — 0/5, через панель
+# ============================================================
+MAX_ADMIN_WARNS = 5
+
+class AdminWarnModal(discord.ui.Modal, title="Выдать варн админу/лидеру"):
+    def __init__(self, target: discord.Member):
+        super().__init__()
+        self.target = target
+        self.reason_input = discord.ui.TextInput(
+            label="Причина", style=discord.TextStyle.paragraph, max_length=500, required=True
+        )
+        self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction):
+        target = self.target
+        conn = db(); c = conn.cursor()
+        c.execute("INSERT INTO admin_warns (user_id, mod_id, reason, created_at) VALUES (?, ?, ?, ?)",
+                  (target.id, interaction.user.id, self.reason_input.value, datetime.utcnow().isoformat()))
+        conn.commit()
+        c.execute("SELECT COUNT(*) FROM admin_warns WHERE user_id = ? AND active = 1", (target.id,))
+        cnt = c.fetchone()[0]; conn.close()
+
+        ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
+        if ch:
+            emb = discord.Embed(
+                title="⚠️ Варн админу/лидеру",
+                description=(
+                    f"**Кому:** {target.mention}\n"
+                    f"**Кто:** {interaction.user.mention}\n"
+                    f"**Причина:** {self.reason_input.value}\n"
+                    f"**Счёт:** {cnt}/{MAX_ADMIN_WARNS}"
+                ),
+                color=discord.Color.red(),
+            )
+            await ch.send(embed=emb)
+
+        if cnt >= MAX_ADMIN_WARNS:
+            to_remove = []
+            for rid in [ADMIN_ROLE_ID, CURATOR_ADMIN_ID, LEADER_SYS_ID, LEADER_USER_ID, DEPUTY_SYS_ID, DEPUTY_USER_ID]:
+                r = interaction.guild.get_role(rid)
+                if r and discord.utils.get(target.roles, id=rid):
+                    to_remove.append(r)
+            if to_remove:
+                try: await target.remove_roles(*to_remove, reason=f"{MAX_ADMIN_WARNS} варнов")
+                except: pass
+            await interaction.response.send_message(
+                f"🚫 {target.mention} — {cnt}/{MAX_ADMIN_WARNS}. Роли сняты.", ephemeral=True
+            )
+        else:
+            await interaction.response.send_message(
+                f"⚠️ {target.mention} — варн ({cnt}/{MAX_ADMIN_WARNS}).", ephemeral=True
+            )
+        await bot_log(f"admin_warn: {interaction.user.mention} → {target.mention} | {self.reason_input.value[:50]}")
+        audit("admin_warn", interaction.user.id, target.id, self.reason_input.value)
+
+
+class AdminWarnUserSelect(discord.ui.UserSelect):
+    def __init__(self):
+        super().__init__(placeholder="Кому выдать варн?")
+    async def callback(self, interaction):
+        target = self.values[0]
+        is_admin = has_any_role(target, [ADMIN_ROLE_ID, CURATOR_ADMIN_ID])
+        is_leader = has_any_role(target, [LEADER_SYS_ID, LEADER_USER_ID, DEPUTY_SYS_ID, DEPUTY_USER_ID])
+        if not (is_admin or is_leader):
+            return await interaction.response.send_message(
+                "❌ Этот пользователь не админ и не лидер.", ephemeral=True
+            )
+        await interaction.response.send_modal(AdminWarnModal(target))
+
+
+class AdminWarnView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=60)
+        self.add_item(AdminWarnUserSelect())
+
+
+@bot.command(name='awarn')
+@curator_admin_check()
+async def awarn_cmd(ctx):
+    """Панель выдачи варна админу/лидеру."""
+    await ctx.send(
+        "⚠️ Выберите, кому выдать варн (админ/лидер):",
+        view=AdminWarnView(),
+    )
+
+
+@bot.command(name='awarns')
+@curator_admin_check()
+async def awarns_list_cmd(ctx):
+    """Список всех админских варнов (0/5)."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT user_id, COUNT(*) FROM admin_warns WHERE active = 1 GROUP BY user_id ORDER BY COUNT(*) DESC LIMIT 20")
+    rows = c.fetchall(); conn.close()
+    if not rows:
+        return await ctx.send("✅ Варнов нет.")
+    emb = discord.Embed(title="⚠️ Варны админов/лидеров", color=discord.Color.red())
+    for uid, cnt in rows:
+        m = ctx.guild.get_member(uid)
+        emb.add_field(name=m.display_name if m else str(uid), value=f"**{cnt}/{MAX_ADMIN_WARNS}**", inline=True)
+    await ctx.send(embed=emb)
+
+
+@bot.command(name='ahistory')
+@curator_admin_check()
+async def ahistory_cmd(ctx, member: discord.Member):
+    """История варнов админа/лидера."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT mod_id, reason, active, created_at FROM admin_warns WHERE user_id = ? ORDER BY id DESC", (member.id,))
+    rows = c.fetchall(); conn.close()
+    if not rows:
+        return await ctx.send(f"📜 У {member.mention} нет истории варнов.")
+    emb = discord.Embed(title=f"📜 История {member.display_name}", color=discord.Color.orange())
+    lines = []
+    for mod_id, reason, active, cr in rows[:20]:
+        m = ctx.guild.get_member(mod_id)
+        status = "🔴" if active else "🟢"
+        date = (cr or "")[:10] or "—"
+        lines.append(f"{status} | {date} | {m.mention if m else mod_id} | {reason}")
+    emb.description = "\n".join(lines)
+    await ctx.send(embed=emb)
+
+
+@bot.command(name='aremovewarn')
+@curator_admin_check()
+async def aremovewarn_cmd(ctx, member: discord.Member, *, reason: str = "не указана"):
+    """Снять последний варн с админа/лидера."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT id FROM admin_warns WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1", (member.id,))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return await ctx.send(f"❌ У {member.mention} нет активных варнов.")
+    c.execute("UPDATE admin_warns SET active = 0 WHERE id = ?", (row[0],))
+    conn.commit(); conn.close()
+    await ctx.send(f"✅ С {member.mention} снят варн. {reason}")
 
 # ============================================================
 # ФРАКЦИИ — общие хелперы
