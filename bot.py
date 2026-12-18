@@ -681,8 +681,10 @@ class TicketControlView(discord.ui.View):
             conn = db(); c = conn.cursor()
             c.execute("UPDATE tickets SET escalated_to = ? WHERE channel_id = ?", (CURATOR_ADMIN_ID, interaction.channel.id))
             conn.commit(); conn.close()
-            try: await interaction.channel.edit(name=f"ticket-escalated-{(num or 0):05d}")
-            except: pass
+            await safe_channel_edit(
+                interaction.channel,
+                name=f"ticket-escalated-{(num or 0):05d}",
+            )
             await interaction.response.send_message("🚨 Эскалирован куратору админов.")
             try: await interaction.channel.send(f"<@&{CURATOR_ADMIN_ID}> — требуется вмешательство.")
             except: pass
