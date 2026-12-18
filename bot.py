@@ -1075,8 +1075,17 @@ async def saper(ctx):
         update_balance(ctx.author.id, 50)
 
 # ============================================================
-# НОВОЕ: РАЦИИ !r200 / !r190 (панель)
+# РАЦИИ !r200 / !r190 — панель + антиспам
 # ============================================================
+import time
+
+_RADIO_COOLDOWN_CMD = {}     # user_id -> timestamp последнего вызова команды
+_RADIO_COOLDOWN_SEND = {}    # user_id -> timestamp последней отправки
+
+RADIO_CMD_COOLDOWN = 15      # сек между вызовами !r200 / !r190
+RADIO_SEND_COOLDOWN = 10     # сек между отправками сообщений
+
+
 class RadioModal(discord.ui.Modal):
     def __init__(self, freq: str, channel_id: int, title: str):
         super().__init__(title=title)
@@ -1098,6 +1107,16 @@ class RadioModal(discord.ui.Modal):
         self.add_item(self.img_input)
 
     async def on_submit(self, interaction):
+        # антиспам на отправку
+        now = time.time()
+        last = _RADIO_COOLDOWN_SEND.get(interaction.user.id, 0)
+        if now - last < RADIO_SEND_COOLDOWN:
+            wait = RADIO_SEND_COOLDOWN - (now - last)
+            return await interaction.response.send_message(
+                f"⏳ Подождите **{wait:.1f}с** перед следующей отправкой.", ephemeral=True
+            )
+        _RADIO_COOLDOWN_SEND[interaction.user.id] = now
+
         ch = interaction.client.get_channel(self.channel_id)
         if not ch:
             return await interaction.response.send_message("❌ Канал рации не найден.", ephemeral=True)
@@ -1121,41 +1140,64 @@ class RadioModal(discord.ui.Modal):
         except Exception as e:
             await interaction.response.send_message(f"❌ Ошибка отправки: {e}", ephemeral=True)
 
+
 class RadioView(discord.ui.View):
-    def __init__(self, freq: str, channel_id: int, title: str, author_id: int):
+    def __init__(self, freq: str, channel_id: int, title: str):
         super().__init__(timeout=300)
         self.freq = freq
         self.channel_id = channel_id
         self.title = title
-        self.author_id = author_id
 
     @discord.ui.button(label="✍️ Написать", style=discord.ButtonStyle.primary)
     async def write(self, interaction, button):
-        if interaction.user.id != self.author_id:
-            return await interaction.response.send_message("❌ Это не для вас.", ephemeral=True)
+        # ЛЮБОЙ может нажать (проверка роли — в самой команде, а тут только антиспам)
+        now = time.time()
+        last = _RADIO_COOLDOWN_SEND.get(interaction.user.id, 0)
+        if now - last < RADIO_SEND_COOLDOWN:
+            wait = RADIO_SEND_COOLDOWN - (now - last)
+            return await interaction.response.send_message(
+                f"⏳ Подождите **{wait:.1f}с** перед следующей отправкой.", ephemeral=True
+            )
         await interaction.response.send_modal(
             RadioModal(self.freq, self.channel_id, self.title)
         )
+
 
 @bot.command(name='r200')
 @user_command_channel_only()
 async def r200_cmd(ctx):
     if not has_any_role(ctx.author, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
         return await ctx.send("❌ Нужна роль Whitelist.")
+    # антиспам на саму команду
+    now = time.time()
+    last = _RADIO_COOLDOWN_CMD.get(ctx.author.id, 0)
+    if now - last < RADIO_CMD_COOLDOWN:
+        wait = RADIO_CMD_COOLDOWN - (now - last)
+        return await ctx.send(f"⏳ Подождите **{wait:.1f}с** перед повторным вызовом.", delete_after=5)
+    _RADIO_COOLDOWN_CMD[ctx.author.id] = now
+
     await ctx.send(
         "📻 Рация 200 Гц — нажмите кнопку:",
-        view=RadioView("200", R200_CHANNEL_ID, "Рация 200Гц", ctx.author.id),
+        view=RadioView("200", R200_CHANNEL_ID, "Рация 200Гц"),
         delete_after=120,
     )
+
 
 @bot.command(name='r190')
 @user_command_channel_only()
 async def r190_cmd(ctx):
     if not has_any_role(ctx.author, [ROLE_KANG, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
         return await ctx.send("❌ Нужна роль KANG.")
+    now = time.time()
+    last = _RADIO_COOLDOWN_CMD.get(ctx.author.id, 0)
+    if now - last < RADIO_CMD_COOLDOWN:
+        wait = RADIO_CMD_COOLDOWN - (now - last)
+        return await ctx.send(f"⏳ Подождите **{wait:.1f}с** перед повторным вызовом.", delete_after=5)
+    _RADIO_COOLDOWN_CMD[ctx.author.id] = now
+
     await ctx.send(
         "📻 Рация 190 Гц — нажмите кнопку:",
-        view=RadioView("190", R190_CHANNEL_ID, "Рация 190Гц", ctx.author.id),
+        view=RadioView("190", R190_CHANNEL_ID, "Рация 190Гц"),
         delete_after=120,
     )
 
