@@ -75,7 +75,18 @@ R200_CHANNEL_ID = 1284896108509794315
 R190_CHANNEL_ID = 1442054575795212409
 
 CAPTURE_POINTS = [
-    "Роузвуд", "Вест-Поинт", "Марч-Ридж",
-    "Малдро", "Риверсайд", "Бранденбург", "Эхо Крик",
+    "Малдро (Muldraugh)",
+    "Риверсайд (Riverside)",
+    "Роузвуд (Rosewood)",
+    "Вест Поинт (West Point)",
+    "Марч-Ридж (March Ridge)",
+    "Фаллас-Лейк (Fallas Lake)",
+    "Экрон (Ekron)",
+    "Бранденбург (Brandenburg)",
+    "Ирвингтон (Irvington)",
+    "Эхо-Крик (Echo Creek)",
+    "Вэлли Стейшн (Valley Station)",
+    "Дикси (Dixie)",
 ]
 CAPTURE_REWARD_PER_DAY = 1000
+CAPTURE_REWARD_USER_FACTION = 500
