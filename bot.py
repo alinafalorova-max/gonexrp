@@ -892,6 +892,7 @@ class PanelSelect(discord.ui.Select):
             "cu": (
                 "🎭 **Куратор пользовательских**\n\n"
                 "`!cugiveleader @user` — выдать лидера\n"
+                "`!curemovefaction` — удалить пользовательскую фракцию (панель)\n"
                 "`!cugivezleader @user` — выдать зама\n"
                 "`!curemoveleader @user` — снять ВСЕ роли фракции\n"
                 "`!curemoveleader-z @user` — снять зама\n"
@@ -1957,29 +1958,33 @@ async def capturenull_cmd(ctx, *, point: str):
 
 @bot.command(name='points')
 async def points_cmd(ctx):
-    """Показать все точки: захваченные и свободные."""
     conn = db(); c = conn.cursor()
-    c.execute("SELECT point, faction_type, faction_id FROM captured_points")
+    c.execute("SELECT point, faction_type, faction_id, faction_key FROM captured_points")
     rows = c.fetchall()
-    captured = {p: (ft, fid) for p, ft, fid in rows}
+    captured = {p: (ft, fid, fk) for p, ft, fid, fk in rows}
     conn.close()
+
     emb = discord.Embed(title="🗺️ Точки захвата", color=discord.Color.blurple())
     captured_lines = []
     free_lines = []
+
     for p in CAPTURE_POINTS:
         if p in captured:
-            ft, fid = captured[p]
+            ft, fid, fk = captured[p]
             if ft == "user":
-                conn = db(); c = conn.cursor()
-                c.execute("SELECT name FROM custom_factions WHERE id = ?", (fid,))
-                r = c.fetchone(); conn.close()
+                conn2 = db(); cc = conn2.cursor()
+                cc.execute("SELECT name FROM custom_factions WHERE id = ?", (fid,))
+                r = cc.fetchone(); conn2.close()
                 fname = r[0] if r else f"#{fid}"
                 captured_lines.append(f"🟥 **{p}** — 🏴 {fname}")
+            elif ft == "system" and fk and fk in FACTIONS:
+                captured_lines.append(f"🟥 **{p}** — {FACTIONS[fk]['emoji']} {FACTIONS[fk]['name']}")
             else:
-                # найдём имя по фракции из system (по leader? проще — по факту, что это system)
+                # fallback: если faction_key не сохранён
                 captured_lines.append(f"🟥 **{p}** — ⚔️ системная фракция")
         else:
             free_lines.append(f"🟩 **{p}**")
+
     emb.add_field(name="Захваченные", value="\n".join(captured_lines) or "—", inline=False)
     emb.add_field(name="Свободные", value="\n".join(free_lines) or "—", inline=False)
     await ctx.send(embed=emb)
@@ -2089,6 +2094,101 @@ async def cu_offwar(ctx, l1: discord.Member, l2: discord.Member):
     conn = db(); c = conn.cursor()
     c.execute("UPDATE wars SET active = 0 WHERE leader1 = ? AND leader2 = ?", (l1.id, l2.id)); conn.commit(); conn.close()
     await ctx.send(f"🕊️ {l1.mention} ⚔️ {l2.mention} запрещена.")
+
+# ============================================================
+# УДАЛЕНИЕ ПОЛЬЗОВАТЕЛЬСКОЙ ФРАКЦИИ (куратор)
+# ============================================================
+class FactionDeleteSelect(discord.ui.Select):
+    def __init__(self):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT id, name, leader_id FROM custom_factions ORDER BY id")
+        rows = c.fetchall(); conn.close()
+        opts = []
+        for fid, fname, lid in rows:
+            opts.append(discord.SelectOption(
+                label=f"#{fid} {fname}",
+                value=str(fid),
+                description=f"Лидер: <@{lid}>" if lid else "без лидера",
+            ))
+        if not opts:
+            opts = [discord.SelectOption(label="Нет фракций", value="none")]
+        super().__init__(placeholder="Какую фракцию удалить?", options=opts[:25])
+
+    async def callback(self, interaction):
+        if self.values[0] == "none":
+            return await interaction.response.send_message("❌ Фракций нет.", ephemeral=True)
+        fid = int(self.values[0])
+        await interaction.response.send_message(
+            f"⚠️ Удалить фракцию **#{fid}**? Это снимет роль у всех участников.",
+            view=FactionDeleteConfirmView(fid),
+            ephemeral=True,
+        )
+
+
+class FactionDeleteConfirmView(discord.ui.View):
+    def __init__(self, faction_id: int):
+        super().__init__(timeout=60)
+        self.faction_id = faction_id
+
+    @discord.ui.button(label="✅ Удалить", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT name, leader_id FROM custom_factions WHERE id = ?", (self.faction_id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return await interaction.response.send_message("❌ Фракция не найдена.", ephemeral=True)
+        fname, lid = row
+
+        # снять роль у всех участников этой фракции
+        role = interaction.guild.get_role(USER_FACTION_ROLE_ID)
+        removed = 0
+        if role:
+            conn2 = db(); cc = conn2.cursor()
+            cc.execute("SELECT user_id FROM custom_faction_members WHERE faction_id = ?", (self.faction_id,))
+            members = [r[0] for r in cc.fetchall()]
+            conn2.close()
+            for uid in members:
+                m = interaction.guild.get_member(uid)
+                if m:
+                    try:
+                        await m.remove_roles(role, reason=f"Фракция #{self.faction_id} удалена")
+                        removed += 1
+                    except: pass
+
+        c.execute("DELETE FROM custom_factions WHERE id = ?", (self.faction_id,))
+        c.execute("DELETE FROM custom_faction_members WHERE faction_id = ?", (self.faction_id,))
+        c.execute("DELETE FROM faction_invites WHERE faction_id = ?", (self.faction_id,))
+        conn.commit(); conn.close()
+
+        await interaction.response.edit_message(
+            content=f"🗑️ Фракция **{fname}** удалена. Снято ролей: {removed}.",
+            view=None,
+        )
+        await bot_log(f"FACTION DELETE: {interaction.user.mention} удалил «{fname}» (#{self.faction_id})")
+        audit("faction_delete", interaction.user.id, details=f"#{self.faction_id} {fname}")
+
+    @discord.ui.button(label="❌ Отмена", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        await interaction.response.edit_message(content="❌ Отменено.", view=None)
+
+
+class FactionDeleteView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=120)
+        self.add_item(FactionDeleteSelect())
+
+
+@bot.command(name='curemovefaction')
+@curator_user_check()
+async def curemovefaction_cmd(ctx):
+    """Панель удаления пользовательской фракции."""
+    emb = discord.Embed(
+        title="🗑️ Удаление пользовательской фракции",
+        description="Выберите фракцию. Роль снимется у всех её участников.",
+        color=discord.Color.red(),
+    )
+    await ctx.send(embed=emb, view=FactionDeleteView())
 
 # ============================================================
 # КУРАТОР АДМИНОВ
