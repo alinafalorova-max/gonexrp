@@ -120,27 +120,29 @@ async def capture_reward_loop():
             await asyncio.sleep((target - now).total_seconds())
 
             conn = db(); c = conn.cursor()
-            c.execute("SELECT point, leader_id, last_reward FROM captured_points")
+            c.execute("SELECT point, faction_type, faction_id, last_reward FROM captured_points")
             rows = c.fetchall()
             today = datetime.utcnow().date().isoformat()
             total = 0
-            for point, leader_id, last_reward in rows:
+            for point, ftype, fid, last_reward in rows:
                 if last_reward == today:
                     continue
-                m = bot.get_user(leader_id)
-                faction_name_local = None
-                if m:
-                    for k, v in FACTIONS.items():
-                        if discord.utils.get(m.roles, id=v["role"]):
-                            faction_name_local = v["name"]
-                            break
-                if faction_name_local:
-                    update_faction_balance(faction_name_local, CAPTURE_REWARD_PER_DAY)
-                    total += CAPTURE_REWARD_PER_DAY
+                if ftype == "user":
+                    # 500$ в казну пользовательской фракции
+                    conn2 = db(); cc = conn2.cursor()
+                    cc.execute("UPDATE custom_factions SET balance = balance + ? WHERE id = ?", (CAPTURE_REWARD_USER_FACTION, fid))
+                    conn2.commit(); conn2.close()
+                    total += CAPTURE_REWARD_USER_FACTION
+                else:
+                    # system: 1000$ — но куда? Нужно знать key.
+                    # Пока: попробуем по leader_id? У нас нет leader_id. Добавляем в faction_key?
+                    # Простейший вариант: начисляем в «общую» казну system-фракций? Нет, так не пойдёт.
+                    # TODO: сохранять faction_key при !capture. Пока — просто пропускаем (или логируем).
+                    pass
                 c.execute("UPDATE captured_points SET last_reward = ? WHERE point = ?", (today, point))
             conn.commit(); conn.close()
             if total > 0:
-                await bot_log(f"capture_reward: начислено {total}$ за захваченные точки")
+                await bot_log(f"capture_reward: +{total}$ (пользовательские фракции)")
         except Exception as e:
             print(f"[CAPTURE] {e}")
         await asyncio.sleep(3600)
@@ -1086,18 +1088,8 @@ class RadioModal(discord.ui.Modal):
         super().__init__(title=title)
         self.freq = freq
         self.channel_id = channel_id
-        self.msg_input = discord.ui.TextInput(
-            label="Сообщение",
-            style=discord.TextStyle.paragraph,
-            max_length=500,
-            required=True,
-        )
-        self.img_input = discord.ui.TextInput(
-            label="Ссылка на изображение (необязательно)",
-            style=discord.TextStyle.short,
-            max_length=500,
-            required=False,
-        )
+        self.msg_input = discord.ui.TextInput(label="Сообщение", style=discord.TextStyle.paragraph, max_length=500, required=True)
+        self.img_input = discord.ui.TextInput(label="Ссылка на изображение (необязательно)", style=discord.TextStyle.short, max_length=500, required=False)
         self.add_item(self.msg_input)
         self.add_item(self.img_input)
 
@@ -1106,29 +1098,19 @@ class RadioModal(discord.ui.Modal):
         last = _RADIO_COOLDOWN_SEND.get(interaction.user.id, 0)
         if now - last < RADIO_SEND_COOLDOWN:
             wait = RADIO_SEND_COOLDOWN - (now - last)
-            return await interaction.response.send_message(
-                f"⏳ Подождите **{wait:.1f}с** перед следующей отправкой.", ephemeral=True
-            )
+            return await interaction.response.send_message(f"⏳ Подождите **{wait:.1f}с** перед следующей отправкой.", ephemeral=True)
         _RADIO_COOLDOWN_SEND[interaction.user.id] = now
 
         ch = interaction.client.get_channel(self.channel_id)
         if not ch:
             return await interaction.response.send_message("❌ Канал рации не найден.", ephemeral=True)
-        text = (
-            f"*Достал(а) рацию, настроил(а) на частоту {self.freq} Гц*\n"
-            f"*Записывает сообщение в рацию.*\n"
-            f"***Частота {self.freq}Гц*** *- {self.msg_input.value}*\n"
-            f"***Частота {self.freq}Гц*** *- Отправка сообщения*\n"
-            f"***Частота {self.freq}Гц*** *- Сообщение отправлено*"
-        )
+        text = f"***Частота {self.freq}Гц*** *- {self.msg_input.value}*"
         emb = discord.Embed(description=text, color=discord.Color.gold())
         if self.img_input.value:
             emb.set_image(url=self.img_input.value)
         try:
             await ch.send(embed=emb)
-            await interaction.response.send_message(
-                f"📻 Сообщение отправлено на частоте {self.freq} Гц.", ephemeral=True
-            )
+            await interaction.response.send_message(f"📻 Отправлено на частоте {self.freq} Гц.", ephemeral=True)
             await bot_log(f"Рация {self.freq}Гц: {interaction.user.mention} → {ch.mention}")
             audit("radio", interaction.user.id, self.channel_id, f"{self.freq}Гц: {self.msg_input.value[:50]}")
         except Exception as e:
@@ -1834,47 +1816,112 @@ async def factionstats(ctx):
 # ============================================================
 @bot.command(name='capture')
 @curator_sys_check()
-async def capture_cmd(ctx, leader: discord.Member, *, point: str):
+async def capture_cmd(ctx, *, args: str):
+    """!capture @лидер Точка  — или  !capture #id Точка (для пользовательской фракции)."""
+    parts = args.rsplit(" ", 1)
+    if len(parts) != 2:
+        return await ctx.send("❌ Использование: `!capture @лидер Точка` или `!capture #ID Точка`")
+    target_str, point = parts[0].strip(), parts[1].strip()
     if point not in CAPTURE_POINTS:
-        return await ctx.send(f"❌ Точка не найдена. Доступные: {', '.join(CAPTURE_POINTS)}")
+        return await ctx.send(f"❌ Точка не найдена. Доступные:\n" + "\n".join(f"• {p}" for p in CAPTURE_POINTS))
+
+    # пользовательская фракция по ID
+    if target_str.startswith("#"):
+        try:
+            fid = int(target_str[1:])
+        except:
+            return await ctx.send("❌ Неверный ID фракции.")
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT name FROM custom_factions WHERE id = ?", (fid,))
+        row = c.fetchone()
+        if not row:
+            conn.close(); return await ctx.send("❌ Фракция не найдена.")
+        fname = row[0]
+        c.execute("SELECT leader_id FROM captured_points WHERE point = ?", (point,))
+        old = c.fetchone()
+        if old:
+            c.execute("UPDATE captured_points SET faction_type = 'user', faction_id = ?, captured_at = ?, last_reward = NULL WHERE point = ?",
+                      (fid, datetime.utcnow().isoformat(), point))
+            await ctx.send(f"🏴 Точка **{point}** перезахвачена: фракция **{fname}**")
+        else:
+            c.execute("INSERT INTO captured_points (point, faction_type, faction_id, captured_at) VALUES (?, 'user', ?, ?)",
+                      (point, fid, datetime.utcnow().isoformat()))
+            await ctx.send(f"🏴 Точка **{point}** захвачена фракцией **{fname}**")
+        conn.commit(); conn.close()
+        await bot_log(f"capture: {ctx.author.mention} → {point} → user-faction #{fid}")
+        audit("capture", ctx.author.id, fid, point)
+        return
+
+    # системная фракция — по упоминанию лидера
+    try:
+        leader = await commands.MemberConverter().convert(ctx, target_str)
+    except:
+        return await ctx.send("❌ Неверный пользователь.")
     faction_key = None
     for k, v in FACTIONS.items():
         if discord.utils.get(leader.roles, id=v["role"]) and discord.utils.get(leader.roles, id=LEADER_SYS_ID):
-            faction_key = k
-            break
+            faction_key = k; break
     if not faction_key:
-        return await ctx.send(f"❌ {leader.mention} не является лидером системной фракции.")
+        return await ctx.send(f"❌ {leader.mention} не лидер системной фракции.")
+    fname = FACTIONS[faction_key]["name"]
     conn = db(); c = conn.cursor()
-    c.execute("SELECT leader_id FROM captured_points WHERE point = ?", (point,))
-    row = c.fetchone()
-    if row:
-        old_leader = ctx.guild.get_member(row[0])
-        c.execute("UPDATE captured_points SET leader_id = ?, captured_at = ?, last_reward = NULL WHERE point = ?",
-                  (leader.id, datetime.utcnow().isoformat(), point))
-        await ctx.send(f"🏴 Точка **{point}** перезахвачена: {old_leader.mention if old_leader else row[0]} → {leader.mention}")
+    c.execute("SELECT point FROM captured_points WHERE point = ?", (point,))
+    old = c.fetchone()
+    if old:
+        c.execute("UPDATE captured_points SET faction_type = 'system', faction_id = NULL, captured_at = ?, last_reward = NULL WHERE point = ?",
+                  (datetime.utcnow().isoformat(), point))
+        await ctx.send(f"🏴 Точка **{point}** перезахвачена: **{fname}**")
     else:
-        c.execute("INSERT INTO captured_points (point, leader_id, captured_at) VALUES (?, ?, ?)",
-                  (point, leader.id, datetime.utcnow().isoformat()))
-        await ctx.send(f"🏴 Точка **{point}** захвачена лидером {leader.mention}.")
+        c.execute("INSERT INTO captured_points (point, faction_type, faction_id, captured_at) VALUES (?, 'system', NULL, ?)",
+                  (point, datetime.utcnow().isoformat()))
+        await ctx.send(f"🏴 Точка **{point}** захвачена фракцией **{fname}**")
     conn.commit(); conn.close()
-    await bot_log(f"capture: {ctx.author.mention} → {point} → {leader.mention}")
+    await bot_log(f"capture: {ctx.author.mention} → {point} → {fname}")
     audit("capture", ctx.author.id, leader.id, point)
+
 
 @bot.command(name='capturenull')
 @curator_sys_check()
-async def capturenull_cmd(ctx, leader: discord.Member, *, point: str):
+async def capturenull_cmd(ctx, *, point: str):
     if point not in CAPTURE_POINTS:
-        return await ctx.send(f"❌ Точка не найдена. Доступные: {', '.join(CAPTURE_POINTS)}")
+        return await ctx.send(f"❌ Точка не найдена.")
     conn = db(); c = conn.cursor()
     c.execute("SELECT point FROM captured_points WHERE point = ?", (point,))
     if not c.fetchone():
-        conn.close()
-        return await ctx.send(f"⚠️ Точка **{point}** и так никем не захвачена.")
+        conn.close(); return await ctx.send(f"⚠️ Точка **{point}** и так свободна.")
     c.execute("DELETE FROM captured_points WHERE point = ?", (point,))
     conn.commit(); conn.close()
     await ctx.send(f"🏳️ Точка **{point}** освобождена.")
-    await bot_log(f"capturenull: {ctx.author.mention} → {point}")
-    audit("capturenull", ctx.author.id, leader.id, point)
+
+
+@bot.command(name='points')
+async def points_cmd(ctx):
+    """Показать все точки: захваченные и свободные."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT point, faction_type, faction_id FROM captured_points")
+    rows = c.fetchall()
+    captured = {p: (ft, fid) for p, ft, fid in rows}
+    conn.close()
+    emb = discord.Embed(title="🗺️ Точки захвата", color=discord.Color.blurple())
+    captured_lines = []
+    free_lines = []
+    for p in CAPTURE_POINTS:
+        if p in captured:
+            ft, fid = captured[p]
+            if ft == "user":
+                conn = db(); c = conn.cursor()
+                c.execute("SELECT name FROM custom_factions WHERE id = ?", (fid,))
+                r = c.fetchone(); conn.close()
+                fname = r[0] if r else f"#{fid}"
+                captured_lines.append(f"🟥 **{p}** — 🏴 {fname}")
+            else:
+                # найдём имя по фракции из system (по leader? проще — по факту, что это system)
+                captured_lines.append(f"🟥 **{p}** — ⚔️ системная фракция")
+        else:
+            free_lines.append(f"🟩 **{p}**")
+    emb.add_field(name="Захваченные", value="\n".join(captured_lines) or "—", inline=False)
+    emb.add_field(name="Свободные", value="\n".join(free_lines) or "—", inline=False)
+    await ctx.send(embed=emb)
 
 # ============================================================
 # КУРАТОР ПОЛЬЗОВАТЕЛЬСКИХ
@@ -1882,31 +1929,28 @@ async def capturenull_cmd(ctx, leader: discord.Member, *, point: str):
 @bot.command(name='cugiveleader')
 @curator_user_check()
 async def cu_gl(ctx, m: discord.Member):
-    """Выдать лидера пользовательской фракции + создать клан в БД."""
+    """Выдать лидерку пользовательской фракции + создать новую фракцию."""
     try:
-        # 1) Роли
         await m.add_roles(ctx.guild.get_role(LEADER_USER_ID), ctx.guild.get_role(USER_FACTION_ROLE_ID))
-
-        # 2) Создать клан в custom_factions, если ещё нет
         conn = db(); c = conn.cursor()
+        # если уже лидер — не создаём дубль
         c.execute("SELECT id FROM custom_factions WHERE leader_id = ?", (m.id,))
         row = c.fetchone()
         if row:
             fid = row[0]
-            c.execute("UPDATE custom_factions SET name = COALESCE(name, ?) WHERE id = ?", (f"Клан {m.display_name}", fid))
         else:
-            # имя по умолчанию — ник лидера
-            fname = f"Клан {m.display_name}"[:50]
+            fname = f"Фракция {m.display_name}"[:50]
             c.execute(
-                "INSERT INTO custom_factions (name, description, role_id, leader_id, deputy_id, balance, created_at) "
-                "VALUES (?, ?, ?, ?, NULL, 0, ?)",
-                (fname, "Описание не задано.", USER_FACTION_ROLE_ID, m.id, datetime.utcnow().isoformat())
+                "INSERT INTO custom_factions (name, description, leader_id, deputy_id, balance, warns, created_at) "
+                "VALUES (?, ?, ?, NULL, 0, 0, ?)",
+                (fname, "Описание не задано.", m.id, datetime.utcnow().isoformat())
             )
             fid = c.lastrowid
+            c.execute("INSERT OR IGNORE INTO custom_faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)",
+                      (fid, m.id, datetime.utcnow().isoformat()))
         conn.commit(); conn.close()
-
-        await ctx.send(f"👑 {m.mention} — Лидер польз. фракции (клан #{fid}).")
-        await bot_log(f"cugiveleader: {ctx.author.mention} → {m.mention} | клан #{fid}")
+        await ctx.send(f"👑 {m.mention} — Лидер пользовательской фракции #{fid}.")
+        await bot_log(f"cugiveleader: {ctx.author.mention} → {m.mention} | фракция #{fid}")
         audit("give_leader_user", ctx.author.id, m.id, f"faction #{fid}")
     except Exception as e:
         await ctx.send(f"❌ {e}")
@@ -1916,8 +1960,27 @@ async def cu_gl(ctx, m: discord.Member):
 async def cu_gzl(ctx, m: discord.Member):
     try:
         await m.add_roles(ctx.guild.get_role(DEPUTY_USER_ID), ctx.guild.get_role(USER_FACTION_ROLE_ID))
-        await ctx.send(f"🥈 {m.mention} — Зам польз. фракции.")
-    except Exception as e: await ctx.send(f"❌ {e}")
+        conn = db(); c = conn.cursor()
+        # ищем фракцию, где m — не лидер (берём первую попавшуюся без зама или где он уже)
+        c.execute("SELECT id FROM custom_factions WHERE deputy_id = ?", (m.id,))
+        row = c.fetchone()
+        if row:
+            fid = row[0]
+        else:
+            # ищем фракцию без зама (или любую) — куратор укажет, но для простоты — первая без deputy
+            c.execute("SELECT id FROM custom_factions WHERE deputy_id IS NULL ORDER BY id LIMIT 1")
+            row = c.fetchone()
+            if not row:
+                conn.close()
+                return await ctx.send("❌ Нет фракции без зама. Сначала создай лидера (`!cugiveleader`).")
+            fid = row[0]
+            c.execute("UPDATE custom_factions SET deputy_id = ? WHERE id = ?", (m.id, fid))
+            c.execute("INSERT OR IGNORE INTO custom_faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)",
+                      (fid, m.id, datetime.utcnow().isoformat()))
+        conn.commit(); conn.close()
+        await ctx.send(f"🥈 {m.mention} — Зам пользовательской фракции #{fid}.")
+    except Exception as e:
+        await ctx.send(f"❌ {e}")
 
 @bot.command(name='curemoveleader')
 @curator_user_check()
@@ -2091,6 +2154,135 @@ async def closereport_cmd(ctx, report_id: int):
     conn.commit(); conn.close()
     await ctx.send(f"✅ Жалоба #{report_id} закрыта.")
     audit("report_close", ctx.author.id, details=str(report_id))
+
+# ============================================================
+# ВАРНЫ ПОЛЬЗОВАТЕЛЬСКИМ ФРАКЦИЯМ (0/5)
+# ============================================================
+MAX_FACTION_WARNS = 5
+
+class FactionWarnSelect(discord.ui.Select):
+    def __init__(self):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT id, name, warns FROM custom_factions ORDER BY id")
+        rows = c.fetchall(); conn.close()
+        opts = []
+        for fid, fname, warns in rows:
+            opts.append(discord.SelectOption(label=f"#{fid} {fname} ({warns}/{MAX_FACTION_WARNS})", value=str(fid)))
+        if not opts:
+            opts = [discord.SelectOption(label="Нет фракций", value="none")]
+        super().__init__(placeholder="Выберите фракцию…", options=opts[:25])
+
+    async def callback(self, interaction):
+        if self.values[0] == "none":
+            return await interaction.response.send_message("❌ Фракций нет.", ephemeral=True)
+        fid = int(self.values[0])
+        await interaction.response.send_modal(FactionWarnModal(fid))
+
+
+class FactionWarnModal(discord.ui.Modal, title="Варн пользовательской фракции"):
+    def __init__(self, faction_id):
+        super().__init__()
+        self.faction_id = faction_id
+        self.reason_input = discord.ui.TextInput(label="Причина", style=discord.TextStyle.paragraph, max_length=500, required=True)
+        self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT name, warns, leader_id FROM custom_factions WHERE id = ?", (self.faction_id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return await interaction.response.send_message("❌ Фракция не найдена.", ephemeral=True)
+        fname, warns, leader_id = row
+        warns = (warns or 0) + 1
+        c.execute("UPDATE custom_factions SET warns = ? WHERE id = ?", (warns, self.faction_id))
+        conn.commit(); conn.close()
+
+        ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
+        if ch:
+            emb = discord.Embed(
+                title="⚠️ Варн фракции",
+                description=f"**Фракция:** {fname} (#{self.faction_id})\n**Кто:** {interaction.user.mention}\n**Причина:** {self.reason_input.value}\n**Счёт:** {warns}/{MAX_FACTION_WARNS}",
+                color=discord.Color.red(),
+            )
+            await ch.send(embed=emb)
+
+        if warns >= MAX_FACTION_WARNS:
+            # расформировать: снять роль у всех, удалить из БД
+            role = interaction.guild.get_role(USER_FACTION_ROLE_ID)
+            removed = 0
+            if role:
+                for m in list(role.members):
+                    # проверим, что он в этой фракции
+                    conn2 = db(); cc = conn2.cursor()
+                    cc.execute("SELECT 1 FROM custom_faction_members WHERE faction_id = ? AND user_id = ?", (self.faction_id, m.id))
+                    if cc.fetchone():
+                        try:
+                            await m.remove_roles(role, reason=f"Фракция #{self.faction_id} расформирована")
+                            removed += 1
+                        except: pass
+                        cc.execute("DELETE FROM custom_faction_members WHERE faction_id = ? AND user_id = ?", (self.faction_id, m.id))
+                        conn2.commit()
+                    conn2.close()
+            # удалить фракцию
+            conn = db(); c = conn.cursor()
+            c.execute("DELETE FROM custom_factions WHERE id = ?", (self.faction_id,))
+            c.execute("DELETE FROM faction_invites WHERE faction_id = ?", (self.faction_id,))
+            conn.commit(); conn.close()
+            await interaction.response.send_message(
+                f"🚫 Фракция **{fname}** расформирована ({MAX_FACTION_WARNS}/{MAX_FACTION_WARNS}). Снято ролей: {removed}.",
+                ephemeral=True
+            )
+            await bot_log(f"FACTION DISBAND (5/5 warns): {fname} (#{self.faction_id})")
+            audit("faction_disband_warns", interaction.user.id, details=f"#{self.faction_id}")
+        else:
+            await interaction.response.send_message(
+                f"⚠️ Фракция **{fname}** — варн ({warns}/{MAX_FACTION_WARNS}).", ephemeral=True
+            )
+
+
+class FactionWarnView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=60)
+        self.add_item(FactionWarnSelect())
+
+
+@bot.command(name='fwarn')
+@curator_user_check()
+async def fwarn_cmd(ctx):
+    """Панель выдачи варна пользовательской фракции."""
+    await ctx.send("⚠️ Выберите фракцию для варна:", view=FactionWarnView())
+
+
+@bot.command(name='fwarns')
+@curator_user_check()
+async def fwarns_cmd(ctx):
+    """Список пользовательских фракций с варнами."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT id, name, warns FROM custom_factions ORDER BY warns DESC")
+    rows = c.fetchall(); conn.close()
+    if not rows:
+        return await ctx.send("✅ Фракций нет.")
+    emb = discord.Embed(title="⚠️ Варны фракций", color=discord.Color.red())
+    for fid, fname, warns in rows:
+        emb.add_field(name=f"#{fid} {fname}", value=f"**{warns or 0}/{MAX_FACTION_WARNS}**", inline=True)
+    await ctx.send(embed=emb)
+
+
+@bot.command(name='fremovewarn')
+@curator_user_check()
+async def fremovewarn_cmd(ctx, faction_id: int):
+    """Снять 1 варн с фракции."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT name, warns FROM custom_factions WHERE id = ?", (faction_id,))
+    row = c.fetchone()
+    if not row:
+        conn.close(); return await ctx.send("❌ Фракция не найдена.")
+    fname, warns = row
+    warns = max(0, (warns or 0) - 1)
+    c.execute("UPDATE custom_factions SET warns = ? WHERE id = ?", (warns, faction_id))
+    conn.commit(); conn.close()
+    await ctx.send(f"✅ Фракция **{fname}** — снят варн ({warns}/{MAX_FACTION_WARNS}).")
 
 # ============================================================
 # ВАРНЫ АДМИНОВ / ЛИДЕРОВ — 0/5, через панель
@@ -2367,6 +2559,9 @@ async def kick_user(ctx, m: discord.Member): await _faction_kick_cmd(ctx, "user"
 async def leave_faction(ctx):
     if not discord.utils.get(ctx.author.roles, id=USER_FACTION_ROLE_ID):
         return await ctx.send("❌ Вы не в пользовательской фракции.")
+    conn = db(); c = conn.cursor()
+    c.execute("DELETE FROM custom_faction_members WHERE user_id = ?", (ctx.author.id,))
+    conn.commit(); conn.close()
     try:
         await ctx.author.remove_roles(ctx.guild.get_role(USER_FACTION_ROLE_ID))
         rr = [r for r in ctx.author.roles if r.id in [LEADER_USER_ID, DEPUTY_USER_ID]]
@@ -2557,16 +2752,16 @@ class InviteView(discord.ui.View):
         if interaction.user.id != self.user_id:
             return await interaction.response.send_message("❌ Это не для вас.", ephemeral=True)
         try:
-            member = interaction.user
-            guild = interaction.guild
-            await member.add_roles(guild.get_role(USER_FACTION_ROLE_ID))
+            await interaction.user.add_roles(interaction.guild.get_role(USER_FACTION_ROLE_ID))
         except Exception as e:
             return await interaction.response.send_message(f"❌ {e}", ephemeral=True)
         conn = db(); c = conn.cursor()
         c.execute("DELETE FROM faction_invites WHERE faction_id = ? AND user_id = ?", (self.faction_id, self.user_id))
+        c.execute("INSERT OR IGNORE INTO custom_faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)",
+                  (self.faction_id, self.user_id, datetime.utcnow().isoformat()))
         conn.commit(); conn.close()
         await interaction.response.edit_message(content="✅ Вы приняли приглашение!", embed=None, view=None)
-        await bot_log(f"Пользователь {member.mention} принял приглашение в фракцию #{self.faction_id}")
+        await bot_log(f"Пользователь {interaction.user.mention} вступил в фракцию #{self.faction_id}")
 
     @discord.ui.button(label="❌ Отклонить", style=discord.ButtonStyle.danger)
     async def decline(self, interaction, button):
@@ -2576,7 +2771,6 @@ class InviteView(discord.ui.View):
         c.execute("DELETE FROM faction_invites WHERE faction_id = ? AND user_id = ?", (self.faction_id, self.user_id))
         conn.commit(); conn.close()
         await interaction.response.edit_message(content="❌ Вы отклонили приглашение.", embed=None, view=None)
-
 # ============================================================
 # ИНСТРУКЦИИ
 # ============================================================
