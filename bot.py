@@ -160,6 +160,7 @@ async def on_ready():
         bot.add_view(TicketControlView())
         bot.add_view(VoiceControlView())
         bot.add_view(RadioPanelView())
+        bot.add_view(TicketFormView())      # ← добавь
         print('[READY] Views OK')
     except Exception as e: print(f'[READY] Views ошибка: {e}')
     try:
@@ -794,6 +795,7 @@ class TicketView(discord.ui.View):
             conn.commit(); conn.close()
 
             await ch.send(f"{user.mention}\n{TICKET_HELP_TEXT}", view=TicketControlView())
+            await ch.send("📋 **Выберите форму обращения:**", view=TicketFormView())
             await interaction.response.send_message(f"✅ Тикет создан: {ch.mention}", ephemeral=True)
             await bot_log(f"Тикет #{num:05d} создан {user.mention}")
             audit("ticket_create", user.id, ch.id, num)
@@ -2189,6 +2191,108 @@ async def curemovefaction_cmd(ctx):
         color=discord.Color.red(),
     )
     await ctx.send(embed=emb, view=FactionDeleteView())
+
+# ============================================================
+# БЫСТРЫЕ ФОРМЫ В ТИКЕТАХ
+# ============================================================
+FORM_PASSAGE = """**📝 Проход на сервер**
+
+Чтобы пройти на сервер, заполните форму ниже:
+
+**1. Имя и фамилия вашего персонажа и его возраст**
+Укажите Имя и Фамилию персонажа, затем его образ.
+Пример: `Кэнесси Ваут 32` / `Kennesy Waut 32`
+
+**2. Умеете играть РП?**
+Ответьте: да / нет.
+
+**3. Ваш уровень игры**
+Выберите один вариант: Новичок / Опытный / Мастер.
+(Уровень игры — это не уровень отыгровки РП.)
+
+**4. Как вы сюда попали?**
+Откуда пришли: пригласили / другое.
+
+**5. Этапы жизни**
+• Ранний возраст (0–18), родители, знания
+• Деятельность до апокалипсиса, как попал в апокалипсис
+
+**6. Знание правил сервера по 10-балльной шкале**
+Ответ по форме: `X/10`
+
+**7. Знаете лор сервера?**
+«Да» — читали лор и готовы. «Нет» — прочитайте лор, иначе откажут."""
+
+FORM_REPORT = """**📢 Жалоба**
+
+Чтобы подать жалобу на игрока или администратора, заполните форму:
+
+**1. Ваш ник**
+Укажите пингом. Пример: `@Анида Беломор`
+
+**2. Ник нарушителя**
+Имя пользователя на сервере или скриншот. Пример: `Ханна Могила 27`
+
+**3. Пункт правил нарушения**
+Укажите номер пункта правил (канал `📋┃правила-и-сайт-сервера`).
+⚠️ Администрация может попросить доказательства. Без доказательств заявку отклонят, при повторной подаче — блокировка аккаунта.
+Доказательства можно прикрепить сразу в 3-м пункте.
+❗ Доказательства не должны вести на сторонние сайты или файлы, требующие скачивания."""
+
+FORM_FACTION = """**🏴 Пользовательская фракция**
+
+Чтобы создать пользовательскую фракцию, заполните форму:
+
+**1. Игровое имя вашего персонажа**
+Укажите пингом. Пример: `@Дрейк Эхлаут`
+
+**2. Название вашей фракции**
+Как вы называетесь.
+
+**3. Описание вашей фракции**
+Опишите фракцию.
+
+**4. Лор вашей фракции**
+История создания вашей фракции."""
+
+FORM_TEXTS = {
+    "passage": ("📝 Проход", FORM_PASSAGE, discord.Color.green()),
+    "report":  ("📢 Жалоба", FORM_REPORT, discord.Color.red()),
+    "faction": ("🏴 Фракция", FORM_FACTION, discord.Color.purple()),
+}
+
+
+class TicketFormSelect(discord.ui.Select):
+    def __init__(self):
+        opts = [
+            discord.SelectOption(label="📝 Проход", value="passage", description="Форма для прохода на сервер"),
+            discord.SelectOption(label="📢 Жалоба", value="report", description="Форма жалобы на игрока/админа"),
+            discord.SelectOption(label="🏴 Пользовательская фракция", value="faction", description="Форма создания фракции"),
+        ]
+        super().__init__(placeholder="Выберите форму…", options=opts, min_values=1, max_values=1)
+
+    async def callback(self, interaction):
+        key = self.values[0]
+        title, text, color = FORM_TEXTS[key]
+        emb = discord.Embed(title=title, description=text, color=color)
+        await interaction.response.send_message(embed=emb, ephemeral=True)
+
+
+class TicketFormView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(TicketFormSelect())
+
+
+@bot.command(name='forms')
+async def forms_cmd(ctx):
+    """Панель быстрых форм (для тикета)."""
+    emb = discord.Embed(
+        title="📋 Быстрые формы",
+        description="Выберите тип обращения — бот пришлёт форму.",
+        color=discord.Color.blurple(),
+    )
+    await ctx.send(embed=emb, view=TicketFormView())
 
 # ============================================================
 # КУРАТОР АДМИНОВ
