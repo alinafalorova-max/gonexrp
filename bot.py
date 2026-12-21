@@ -1814,70 +1814,131 @@ async def factionstats(ctx):
 # ============================================================
 # НОВОЕ: !capture / !capturenull
 # ============================================================
-@bot.command(name='capture')
-@curator_sys_check()
-async def capture_cmd(ctx, *, args: str):
-    """!capture @лидер Точка  — или  !capture #id Точка (для пользовательской фракции)."""
-    parts = args.rsplit(" ", 1)
-    if len(parts) != 2:
-        return await ctx.send("❌ Использование: `!capture @лидер Точка` или `!capture #ID Точка`")
-    target_str, point = parts[0].strip(), parts[1].strip()
-    if point not in CAPTURE_POINTS:
-        return await ctx.send(f"❌ Точка не найдена. Доступные:\n" + "\n".join(f"• {p}" for p in CAPTURE_POINTS))
+# ============================================================
+# !capture — панель (город + фракция)
+# ============================================================
+class CaptureCitySelect(discord.ui.Select):
+    def __init__(self):
+        opts = [discord.SelectOption(label=c, value=c) for c in CAPTURE_POINTS]
+        super().__init__(placeholder="Выберите город…", options=opts, min_values=1, max_values=1)
 
-    # пользовательская фракция по ID
-    if target_str.startswith("#"):
-        try:
-            fid = int(target_str[1:])
-        except:
-            return await ctx.send("❌ Неверный ID фракции.")
+    async def callback(self, interaction):
+        city = self.values[0]
+        await interaction.response.send_message(
+            f"🏙️ Город: **{city}**\nТеперь выберите фракцию:",
+            view=CaptureFactionView(city),
+            ephemeral=True,
+        )
+
+
+class CaptureFactionSelect(discord.ui.Select):
+    def __init__(self, city: str):
+        self.city = city
+        opts = []
+        # системные фракции
+        for k, v in FACTIONS.items():
+            opts.append(discord.SelectOption(
+                label=f"{v['emoji']} {v['name']}",
+                value=f"sys:{k}",
+            ))
+        # пользовательские фракции
         conn = db(); c = conn.cursor()
+        c.execute("SELECT id, name FROM custom_factions ORDER BY id")
+        rows = c.fetchall(); conn.close()
+        for fid, fname in rows:
+            opts.append(discord.SelectOption(
+                label=f"🏴 #{fid} {fname}",
+                value=f"user:{fid}",
+            ))
+        if not opts:
+            opts = [discord.SelectOption(label="Нет фракций", value="none")]
+        super().__init__(placeholder="Выберите фракцию…", options=opts[:25], min_values=1, max_values=1)
+
+    async def callback(self, interaction):
+        if self.values[0] == "none":
+            return await interaction.response.send_message("❌ Фракций нет.", ephemeral=True)
+        val = self.values[0]
+        conn = db(); c = conn.cursor()
+
+        # проверка: точка уже захвачена?
+        c.execute("SELECT faction_type, faction_id, faction_key FROM captured_points WHERE point = ?", (self.city,))
+        old = c.fetchone()
+
+        if val.startswith("sys:"):
+            key = val.split(":", 1)[1]
+            fname = FACTIONS[key]["name"]
+            if old:
+                c.execute(
+                    "UPDATE captured_points SET faction_type = 'system', faction_id = NULL, faction_key = ?, captured_at = ?, last_reward = NULL WHERE point = ?",
+                    (key, datetime.utcnow().isoformat(), self.city),
+                )
+                action = "перезахвачена"
+            else:
+                c.execute(
+                    "INSERT INTO captured_points (point, faction_type, faction_key, captured_at) VALUES (?, 'system', ?, ?)",
+                    (self.city, key, datetime.utcnow().isoformat()),
+                )
+                action = "захвачена"
+            conn.commit(); conn.close()
+            await interaction.response.edit_message(
+                content=f"🏴 Точка **{self.city}** {action}: {FACTIONS[key]['emoji']} **{fname}**",
+                view=None,
+            )
+            await bot_log(f"capture: {interaction.user.mention} → {self.city} → {fname}")
+            audit("capture", interaction.user.id, None, f"{self.city} → {key}")
+            return
+
+        # пользовательская фракция
+        fid = int(val.split(":", 1)[1])
         c.execute("SELECT name FROM custom_factions WHERE id = ?", (fid,))
         row = c.fetchone()
         if not row:
-            conn.close(); return await ctx.send("❌ Фракция не найдена.")
+            conn.close()
+            return await interaction.response.send_message("❌ Фракция не найдена.", ephemeral=True)
         fname = row[0]
-        c.execute("SELECT leader_id FROM captured_points WHERE point = ?", (point,))
-        old = c.fetchone()
         if old:
-            c.execute("UPDATE captured_points SET faction_type = 'user', faction_id = ?, captured_at = ?, last_reward = NULL WHERE point = ?",
-                      (fid, datetime.utcnow().isoformat(), point))
-            await ctx.send(f"🏴 Точка **{point}** перезахвачена: фракция **{fname}**")
+            c.execute(
+                "UPDATE captured_points SET faction_type = 'user', faction_id = ?, faction_key = NULL, captured_at = ?, last_reward = NULL WHERE point = ?",
+                (fid, datetime.utcnow().isoformat(), self.city),
+            )
+            action = "перезахвачена"
         else:
-            c.execute("INSERT INTO captured_points (point, faction_type, faction_id, captured_at) VALUES (?, 'user', ?, ?)",
-                      (point, fid, datetime.utcnow().isoformat()))
-            await ctx.send(f"🏴 Точка **{point}** захвачена фракцией **{fname}**")
+            c.execute(
+                "INSERT INTO captured_points (point, faction_type, faction_id, captured_at) VALUES (?, 'user', ?, ?)",
+                (self.city, fid, datetime.utcnow().isoformat()),
+            )
+            action = "захвачена"
         conn.commit(); conn.close()
-        await bot_log(f"capture: {ctx.author.mention} → {point} → user-faction #{fid}")
-        audit("capture", ctx.author.id, fid, point)
-        return
+        await interaction.response.edit_message(
+            content=f"🏴 Точка **{self.city}** {action}: 🏴 **{fname}**",
+            view=None,
+        )
+        await bot_log(f"capture: {interaction.user.mention} → {self.city} → user-faction #{fid}")
+        audit("capture", interaction.user.id, fid, f"{self.city} → user #{fid}")
 
-    # системная фракция — по упоминанию лидера
-    try:
-        leader = await commands.MemberConverter().convert(ctx, target_str)
-    except:
-        return await ctx.send("❌ Неверный пользователь.")
-    faction_key = None
-    for k, v in FACTIONS.items():
-        if discord.utils.get(leader.roles, id=v["role"]) and discord.utils.get(leader.roles, id=LEADER_SYS_ID):
-            faction_key = k; break
-    if not faction_key:
-        return await ctx.send(f"❌ {leader.mention} не лидер системной фракции.")
-    fname = FACTIONS[faction_key]["name"]
-    conn = db(); c = conn.cursor()
-    c.execute("SELECT point FROM captured_points WHERE point = ?", (point,))
-    old = c.fetchone()
-    if old:
-        c.execute("UPDATE captured_points SET faction_type = 'system', faction_id = NULL, captured_at = ?, last_reward = NULL WHERE point = ?",
-                  (datetime.utcnow().isoformat(), point))
-        await ctx.send(f"🏴 Точка **{point}** перезахвачена: **{fname}**")
-    else:
-        c.execute("INSERT INTO captured_points (point, faction_type, faction_id, captured_at) VALUES (?, 'system', NULL, ?)",
-                  (point, datetime.utcnow().isoformat()))
-        await ctx.send(f"🏴 Точка **{point}** захвачена фракцией **{fname}**")
-    conn.commit(); conn.close()
-    await bot_log(f"capture: {ctx.author.mention} → {point} → {fname}")
-    audit("capture", ctx.author.id, leader.id, point)
+
+class CaptureFactionView(discord.ui.View):
+    def __init__(self, city: str):
+        super().__init__(timeout=120)
+        self.add_item(CaptureFactionSelect(city))
+
+
+class CaptureView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+        self.add_item(CaptureCitySelect())
+
+
+@bot.command(name='capture')
+@curator_sys_check()
+async def capture_cmd(ctx):
+    """Панель захвата точки: город → фракция."""
+    emb = discord.Embed(
+        title="🎯 Захват точки",
+        description="Выберите город, затем фракцию, которой он принадлежит.",
+        color=discord.Color.blurple(),
+    )
+    await ctx.send(embed=emb, view=CaptureView())
 
 
 @bot.command(name='capturenull')
