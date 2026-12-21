@@ -40,12 +40,13 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT UNIQUE NOT NULL,
         description TEXT DEFAULT 'Описание не задано.',
-        role_id INTEGER DEFAULT NULL,
         leader_id INTEGER DEFAULT NULL,
         deputy_id INTEGER DEFAULT NULL,
         balance INTEGER DEFAULT 0,
+        warns INTEGER DEFAULT 0,
         created_at TEXT DEFAULT NULL
     )''')
+
     c.execute('''CREATE TABLE IF NOT EXISTS faction_invites (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         faction_id INTEGER,
@@ -55,11 +56,27 @@ def init_db():
         UNIQUE(faction_id, user_id)
     )''')
 
+    c.execute('''CREATE TABLE IF NOT EXISTS custom_faction_members (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        faction_id INTEGER,
+        user_id INTEGER,
+        joined_at TEXT,
+        UNIQUE(faction_id, user_id)
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS captured_points (
+        point TEXT PRIMARY KEY,
+        faction_type TEXT,
+        faction_id INTEGER,
+        faction_key TEXT,
+        captured_at TEXT,
+        last_reward TEXT
+    )''')
     # --- НОВОЕ: захваченные точки ---
     c.execute('''CREATE TABLE IF NOT EXISTS captured_points (
         point TEXT PRIMARY KEY,
+        faction_type TEXT,
         faction_id INTEGER,
-        leader_id INTEGER,
         captured_at TEXT,
         last_reward TEXT
     )''')
@@ -83,6 +100,9 @@ def init_db():
     _add("users", "weekly_msgs",    "ALTER TABLE users ADD COLUMN weekly_msgs INTEGER DEFAULT 0")
     _add("users", "weekly_reset",   "ALTER TABLE users ADD COLUMN weekly_reset TEXT DEFAULT NULL")
     _add("warns", "created_at",     "ALTER TABLE warns ADD COLUMN created_at TEXT DEFAULT NULL")
+    _add("custom_factions", "warns", "ALTER TABLE custom_factions ADD COLUMN warns INTEGER DEFAULT 0")
+    _add("captured_points", "faction_type", "ALTER TABLE captured_points ADD COLUMN faction_type TEXT")
+    _add("captured_points", "faction_key", "ALTER TABLE captured_points ADD COLUMN faction_key TEXT")
 
     try: c.execute("UPDATE tickets SET number = 0 WHERE number IS NULL")
     except: pass
