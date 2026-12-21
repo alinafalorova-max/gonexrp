@@ -2140,7 +2140,6 @@ class FactionDeleteConfirmView(discord.ui.View):
             return await interaction.response.send_message("❌ Фракция не найдена.", ephemeral=True)
         fname, lid = row
 
-        # снять роль у всех участников этой фракции
         role = interaction.guild.get_role(USER_FACTION_ROLE_ID)
         removed = 0
         if role:
@@ -2161,16 +2160,17 @@ class FactionDeleteConfirmView(discord.ui.View):
         c.execute("DELETE FROM faction_invites WHERE faction_id = ?", (self.faction_id,))
         conn.commit(); conn.close()
 
-        await interaction.response.edit_message(
-            content=f"🗑️ Фракция **{fname}** удалена. Снято ролей: {removed}.",
-            view=None,
+        # ВАЖНО: сначала response, потом followup
+        await interaction.response.send_message(
+            f"🗑️ Фракция **{fname}** удалена. Снято ролей: {removed}.",
+            ephemeral=True,
         )
         await bot_log(f"FACTION DELETE: {interaction.user.mention} удалил «{fname}» (#{self.faction_id})")
         audit("faction_delete", interaction.user.id, details=f"#{self.faction_id} {fname}")
 
     @discord.ui.button(label="❌ Отмена", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction, button):
-        await interaction.response.edit_message(content="❌ Отменено.", view=None)
+        await interaction.response.send_message("❌ Отменено.", ephemeral=True)
 
 
 class FactionDeleteView(discord.ui.View):
