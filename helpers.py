@@ -44,27 +44,35 @@ def has_any_of(*role_ids):
     return commands.check(p)
 
 def is_project_team():
-    async def p(ctx): return has_any_role(ctx.author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+    async def p(ctx): return has_any_role(ctx.author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID])
     return commands.check(p)
 
 def admin_check():
-    async def p(ctx): return has_any_role(ctx.author, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+    async def p(ctx): return has_any_role(ctx.author, [ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID])
     return commands.check(p)
 
 def curator_admin_check():
-    async def p(ctx): return has_any_role(ctx.author, [CURATOR_ADMIN_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+    async def p(ctx): return has_any_role(ctx.author, [CURATOR_ADMIN_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID])
     return commands.check(p)
 
 def curator_sys_check():
-    async def p(ctx): return has_any_role(ctx.author, [CURATOR_SYS_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+    async def p(ctx): return has_any_role(ctx.author, [CURATOR_SYS_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID])
     return commands.check(p)
 
 def curator_user_check():
-    async def p(ctx): return has_any_role(ctx.author, [CURATOR_USER_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+    async def p(ctx): return has_any_role(ctx.author, [CURATOR_USER_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID])
     return commands.check(p)
 
 def evm_check():
-    async def p(ctx): return has_any_role(ctx.author, [EVENT_MASTER_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
+    async def p(ctx): return has_any_role(ctx.author, [EVENT_MASTER_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID])
+    return commands.check(p)
+
+def is_kp():
+    async def p(ctx): return has_any_role(ctx.author, [PROJECT_ROLE_ID])
+    return commands.check(p)
+
+def is_leadership():
+    async def p(ctx): return has_any_role(ctx.author, [D_MEMBER_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID])
     return commands.check(p)
 
 # --- Безопасное редактирование канала (429) ---
