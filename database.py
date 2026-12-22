@@ -81,7 +81,7 @@ def init_db():
         last_reward TEXT
     )''')
     
-        c.execute('''CREATE TABLE IF NOT EXISTS admin_tasks (
+    c.execute('''CREATE TABLE IF NOT EXISTS admin_tasks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         admin_id INTEGER,
         assigned_by INTEGER,
