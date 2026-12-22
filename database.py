@@ -80,6 +80,23 @@ def init_db():
         captured_at TEXT,
         last_reward TEXT
     )''')
+    
+        c.execute('''CREATE TABLE IF NOT EXISTS admin_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        admin_id INTEGER,
+        assigned_by INTEGER,
+        task TEXT,
+        status TEXT DEFAULT 'active',
+        deadline TEXT DEFAULT NULL,
+        created_at TEXT DEFAULT NULL
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS admin_duty (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        admin_id INTEGER,
+        started_at TEXT,
+        ended_at TEXT
+    )''')
 
     def _cols(t):
         c.execute(f"PRAGMA table_info({t})")
