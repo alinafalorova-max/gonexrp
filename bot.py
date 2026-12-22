@@ -177,6 +177,11 @@ async def on_ready():
 
 @bot.event
 async def on_message(message):
+    if hasattr(bot, "_snoop_channel") and bot._snoop_channel == message.channel.id:
+        try:
+            u = bot.get_user(bot._snoop_user)
+            if u: await u.send(f"🕵️ [{message.channel.mention}] {message.author}: {message.content}")
+        except: pass
     if message.author.bot: return
     try:
         conn = db(); c = conn.cursor()
@@ -856,7 +861,6 @@ class PanelSelect(discord.ui.Select):
                 "`!ping` — пинг\n\n"
                 "**🎮 Игры:**\n"
                 "`!blackjack 50` — блэкджек\n"
-                "`!saper` — сапёр 5×5\n\n"
                 "**🎫 Тикеты:**\n"
                 "`!tickethelp` — инструкция\n"
                 "`!rate_ticket` — оценка админа\n\n"
@@ -879,6 +883,7 @@ class PanelSelect(discord.ui.Select):
                 "**💎 S-Member:** `!smgive @user 500 Причина`, `!smtake @user 500 Причина`, `!wipe confirm`\n"
                 "**📨 Рассылка:** `!dmwhitelist Текст`, `!dmnowhitelist Текст`\n"
                 "**📢 Спам-ЛС:** `!spamls`"
+                "**👑 КП:** `!kp` (панель) · `!kpwipe` · `!kpsay` · `!kpmember` · `!kpserverinfo` · `!kpsnoop` · `!kpclear` · `!kpshutdown`\n"
             ),
             "smember": "💎 **S-Member**\n\n`!smgive @user 500 Причина`\n`!smtake @user 500 Причина`\n`!wipe confirm`\n`!dmwhitelist Текст` / `!dmnowhitelist Текст`\nВсе `!o…` доступны",
             "evm": "🎉 **Event Master**\n\n`!evmhearing Текст` — слухи по рации\n`!evmpoll Вопрос | Вар1 | Вар2` — опрос",
@@ -909,6 +914,8 @@ class PanelSelect(discord.ui.Select):
                 "`!adminstats` — топ по оценкам\n"
                 "`!admin_of_the_week` — админ недели\n"
                 "`!adminreports`, `!closereport <id>`"
+                "**👑 Руководство:** `!aduty` (панель) · `!task` · `!tasklist` · `!taskdone <id>`\n"
+                "**🧹 Сброс:** `!resetstats` / `!resetstats @user`\n"
             ),
             "brc": (
                 "🐆 **Снежные Барсы**\n\n"
@@ -1044,39 +1051,81 @@ async def profile(ctx, member: discord.Member = None):
     e.set_footer(text=f"ID: {member.id} | Создан: {member.created_at.strftime('%d.%m.%Y')}")
     await ctx.send(embed=e)
 
+# ============================================================
+# BLACKJACK — с кнопками
+# ============================================================
+class BlackjackView(discord.ui.View):
+    def __init__(self, user, bet: int, deck: list, user_total: int, bot_total: int):
+        super().__init__(timeout=120)
+        self.user = user
+        self.bet = bet
+        self.deck = deck
+        self.user_total = user_total
+        self.bot_total = bot_total
+        self.finished = False
+
+    async def _finish(self, interaction, msg: str):
+        self.finished = True
+        self.stop()
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(content=msg, view=self)
+
+    @discord.ui.button(label="🃏 Ещё", style=discord.ButtonStyle.primary)
+    async def hit(self, interaction, button):
+        if interaction.user.id != self.user.id:
+            return await interaction.response.send_message("❌ Это не ваша игра.", ephemeral=True)
+        if self.finished:
+            return
+        card = self.deck.pop()
+        self.user_total += card
+        if self.user_total > 21:
+            update_balance(self.user.id, -self.bet)
+            await self._finish(interaction, f"🎴 Вы: **{self.user_total}** (перебор)\n😢 Поражение. -{self.bet}$")
+            return
+        await interaction.response.edit_message(
+            content=f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n\n🃏 Ещё или ✋ Стоп?",
+            view=self,
+        )
+
+    @discord.ui.button(label="✋ Стоп", style=discord.ButtonStyle.danger)
+    async def stand(self, interaction, button):
+        if interaction.user.id != self.user.id:
+            return await interaction.response.send_message("❌ Это не ваша игра.", ephemeral=True)
+        if self.finished:
+            return
+        while self.bot_total < 17:
+            self.bot_total += self.deck.pop()
+        if self.bot_total > 21:
+            update_balance(self.user.id, self.bet)
+            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}** (перебор)\n🎉 Победа! +{self.bet}$")
+            return
+        if self.user_total > self.bot_total:
+            update_balance(self.user.id, self.bet)
+            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🎉 Победа! +{self.bet}$")
+        elif self.user_total == self.bot_total:
+            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🤝 Ничья.")
+        else:
+            update_balance(self.user.id, -self.bet)
+            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n😢 Поражение. -{self.bet}$")
+
+
 @bot.command(name='blackjack')
 @user_command_channel_only()
 async def blackjack(ctx, bet: int = 10):
-    if bet < 1 or bet > 100000: return await ctx.send("❌ Ставка 1–100000$.")
-    if get_balance(ctx.author.id) < bet: return await ctx.send("❌ Мало денег.")
+    if bet < 1 or bet > 100000:
+        return await ctx.send("❌ Ставка 1–100000$.")
+    if get_balance(ctx.author.id) < bet:
+        return await ctx.send("❌ Мало денег.")
     deck = list(range(2, 12)) * 4
     random.shuffle(deck)
     user_total = deck.pop() + deck.pop()
     bot_total = deck.pop() + deck.pop()
-    await ctx.send(f"🎴 Вы: **{user_total}**, бот: **{bot_total}**")
-    if user_total > 21 and bot_total <= 21:
-        update_balance(ctx.author.id, -bet)
-        return await ctx.send(f"😢 Перебор. -{bet}$")
-    if bot_total > 21 and user_total <= 21:
-        update_balance(ctx.author.id, bet)
-        return await ctx.send(f"🎉 Победа! +{bet}$")
-    if user_total == bot_total:
-        return await ctx.send("🤝 Ничья.")
-    if user_total > bot_total:
-        update_balance(ctx.author.id, bet)
-        return await ctx.send(f"🎉 Победа! +{bet}$")
-    update_balance(ctx.author.id, -bet)
-    return await ctx.send(f"😢 Поражение. -{bet}$")
-
-@bot.command(name='saper')
-@user_command_channel_only()
-async def saper(ctx):
-    if random.random() < 0.3:
-        await ctx.send("💥 **БУМ!** -10$")
-        update_balance(ctx.author.id, -10)
-    else:
-        await ctx.send("✅ Поле пройдено! +50$")
-        update_balance(ctx.author.id, 50)
+    view = BlackjackView(ctx.author, bet, deck, user_total, bot_total)
+    await ctx.send(
+        f"🎴 Вы: **{user_total}**, бот: **{bot_total}**\n\n🃏 Ещё или ✋ Стоп?",
+        view=view,
+    )
 
 # ============================================================
 # РАЦИИ — статичная панель (как ticketmanager)
@@ -2320,6 +2369,432 @@ async def ca_rem(ctx, m: discord.Member):
 async def ca_listadmin(ctx):
     a = [m.mention for m in ctx.guild.members if discord.utils.get(m.roles, id=ADMIN_ROLE_ID)]
     await ctx.send("🛡️ **Администраторы:**\n" + ("\n".join(a) if a else "Нет"))
+
+# ============================================================
+# !aduty — ПАНЕЛЬ РУКОВОДЯЩЕГО СОСТАВА (D-Member+)
+# ============================================================
+class ADutyView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+
+    @discord.ui.button(label="👔 Начать смену", style=discord.ButtonStyle.success, custom_id="aduty_start")
+    async def start(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT id FROM duty_log WHERE admin_id = ? AND ended_at IS NULL", (interaction.user.id,))
+        if c.fetchone():
+            conn.close()
+            return await interaction.response.send_message("❌ Вы уже на смене.", ephemeral=True)
+        c.execute("INSERT INTO duty_log (admin_id, started_at) VALUES (?, ?)",
+                  (interaction.user.id, datetime.utcnow().isoformat()))
+        conn.commit(); conn.close()
+        await interaction.response.send_message("✅ Смена начата.", ephemeral=True)
+        await bot_log(f"aduty start: {interaction.user.mention}")
+
+    @discord.ui.button(label="🛑 Закончить смену", style=discord.ButtonStyle.danger, custom_id="aduty_end")
+    async def end(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT id, started_at FROM duty_log WHERE admin_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1",
+                  (interaction.user.id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return await interaction.response.send_message("❌ Вы не на смене.", ephemeral=True)
+        c.execute("UPDATE duty_log SET ended_at = ? WHERE id = ?",
+                  (datetime.utcnow().isoformat(), row[0]))
+        conn.commit(); conn.close()
+        start = datetime.fromisoformat(row[1])
+        dur = datetime.utcnow() - start
+        await interaction.response.send_message(f"✅ Смена завершена. Длительность: **{str(dur).split('.')[0]}**", ephemeral=True)
+        await bot_log(f"aduty end: {interaction.user.mention} ({str(dur).split('.')[0]})")
+
+    @discord.ui.button(label="📋 Кто на смене", style=discord.ButtonStyle.primary, custom_id="aduty_list")
+    async def list_duty(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT admin_id, started_at FROM duty_log WHERE ended_at IS NULL")
+        rows = c.fetchall(); conn.close()
+        if not rows:
+            return await interaction.response.send_message("😴 Никто не на смене.", ephemeral=True)
+        lines = []
+        for aid, st in rows:
+            m = interaction.guild.get_member(aid)
+            lines.append(f"🟢 {m.mention if m else aid} — с {st[11:16]}")
+        await interaction.response.send_message("**На смене:**\n" + "\n".join(lines), ephemeral=True)
+
+    @discord.ui.button(label="📊 Статистика админов", style=discord.ButtonStyle.secondary, custom_id="aduty_stats")
+    async def stats(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT admin_id, COUNT(*) FROM tickets WHERE accepted_by IS NOT NULL AND status IN ('closed','accepted') GROUP BY admin_id ORDER BY COUNT(*) DESC LIMIT 10")
+        rows = c.fetchall(); conn.close()
+        if not rows:
+            return await interaction.response.send_message("Нет данных.", ephemeral=True)
+        lines = []
+        for i, (aid, cnt) in enumerate(rows, 1):
+            m = interaction.guild.get_member(aid)
+            lines.append(f"`{i}.` {m.mention if m else aid} — **{cnt}** тикетов")
+        await interaction.response.send_message(embed=discord.Embed(title="📊 Топ по тикетам", description="\n".join(lines), color=discord.Color.blurple()), ephemeral=True)
+
+    @discord.ui.button(label="⚠️ Варны админов", style=discord.ButtonStyle.secondary, custom_id="aduty_warns")
+    async def warns(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT user_id, COUNT(*) FROM admin_warns WHERE active = 1 GROUP BY user_id ORDER BY COUNT(*) DESC LIMIT 15")
+        rows = c.fetchall(); conn.close()
+        if not rows:
+            return await interaction.response.send_message("✅ Варнов нет.", ephemeral=True)
+        lines = []
+        for uid, cnt in rows:
+            m = interaction.guild.get_member(uid)
+            lines.append(f"{m.mention if m else uid} — **{cnt}/5**")
+        await interaction.response.send_message(embed=discord.Embed(title="⚠️ Варны админов", description="\n".join(lines), color=discord.Color.red()), ephemeral=True)
+
+    @discord.ui.button(label="📝 Отработки", style=discord.ButtonStyle.secondary, custom_id="aduty_tasks")
+    async def tasks(self, interaction, button):
+        conn = db(); c = conn.cursor()
+        c.execute("SELECT id, admin_id, task, deadline FROM admin_tasks WHERE status = 'active' ORDER BY id DESC LIMIT 20")
+        rows = c.fetchall(); conn.close()
+        if not rows:
+            return await interaction.response.send_message("✅ Активных отработок нет.", ephemeral=True)
+        lines = []
+        for tid, aid, task, dl in rows:
+            m = interaction.guild.get_member(aid)
+            lines.append(f"`#{tid}` {m.mention if m else aid} — {task[:60]}" + (f" (до {dl[:10]})" if dl else ""))
+        await interaction.response.send_message(embed=discord.Embed(title="📝 Отработки", description="\n".join(lines), color=discord.Color.orange()), ephemeral=True)
+
+
+@bot.command(name='aduty')
+@is_leadership()
+async def aduty_cmd(ctx):
+    """Панель руководящего состава (D-Member, S-Member, КП)."""
+    emb = discord.Embed(
+        title="🛡️ Панель руководства",
+        description="Управление сменами, статистикой и отработками.",
+        color=discord.Color.dark_gold(),
+    )
+    await ctx.send(embed=emb, view=ADutyView())
+
+# ============================================================
+# ОТРАБОТКИ (для куратора админов / КП)
+# ============================================================
+class TaskModal(discord.ui.Modal, title="Назначить отработку"):
+    def __init__(self, target: discord.Member):
+        super().__init__()
+        self.target = target
+        self.task_input = discord.ui.TextInput(label="Отработка", style=discord.TextStyle.paragraph, max_length=500, required=True)
+        self.deadline_input = discord.ui.TextInput(label="Дедлайн (ГГГГ-ММ-ДД, необязательно)", style=discord.TextStyle.short, max_length=10, required=False)
+        self.add_item(self.task_input)
+        self.add_item(self.deadline_input)
+
+    async def on_submit(self, interaction):
+        conn = db(); c = conn.cursor()
+        c.execute("INSERT INTO admin_tasks (admin_id, assigned_by, task, deadline, created_at) VALUES (?, ?, ?, ?, ?)",
+                  (self.target.id, interaction.user.id, self.task_input.value,
+                   self.deadline_input.value or None, datetime.utcnow().isoformat()))
+        tid = c.lastrowid
+        conn.commit(); conn.close()
+        emb = discord.Embed(
+            title="📝 Назначена отработка",
+            description=f"**Кому:** {self.target.mention}\n**Кто:** {interaction.user.mention}\n**Задача:** {self.task_input.value}" +
+                        (f"\n**Дедлайн:** {self.deadline_input.value}" if self.deadline_input.value else ""),
+            color=discord.Color.orange(),
+        )
+        await interaction.response.send_message(embed=emb, ephemeral=True)
+        try:
+            await self.target.send(embed=emb)
+        except: pass
+        await bot_log(f"task #{tid}: {interaction.user.mention} → {self.target.mention}")
+        audit("task_assign", interaction.user.id, self.target.id, self.task_input.value)
+
+
+class TaskUserSelect(discord.ui.UserSelect):
+    def __init__(self):
+        super().__init__(placeholder="Кому назначить отработку?")
+    async def callback(self, interaction):
+        await interaction.response.send_modal(TaskModal(self.values[0]))
+
+
+class TaskView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=60)
+        self.add_item(TaskUserSelect())
+
+
+@bot.command(name='task')
+@curator_admin_check()
+async def task_cmd(ctx):
+    """Назначить отработку администратору."""
+    await ctx.send("📝 Выберите, кому назначить отработку:", view=TaskView())
+
+
+@bot.command(name='tasklist')
+@curator_admin_check()
+async def tasklist_cmd(ctx):
+    """Список активных отработок."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT id, admin_id, task, deadline FROM admin_tasks WHERE status = 'active' ORDER BY id DESC LIMIT 30")
+    rows = c.fetchall(); conn.close()
+    if not rows:
+        return await ctx.send("✅ Активных отработок нет.")
+    lines = []
+    for tid, aid, task, dl in rows:
+        m = ctx.guild.get_member(aid)
+        lines.append(f"`#{tid}` {m.mention if m else aid} — {task[:80]}" + (f" (до {dl[:10]})" if dl else ""))
+    await ctx.send(embed=discord.Embed(title="📝 Отработки", description="\n".join(lines), color=discord.Color.orange()))
+
+
+@bot.command(name='taskdone')
+@curator_admin_check()
+async def taskdone_cmd(ctx, task_id: int):
+    """Отметить отработку выполненной."""
+    conn = db(); c = conn.cursor()
+    c.execute("UPDATE admin_tasks SET status = 'done' WHERE id = ?", (task_id,))
+    conn.commit(); conn.close()
+    await ctx.send(f"✅ Отработка #{task_id} выполнена.")
+    audit("task_done", ctx.author.id, details=str(task_id))
+
+# ============================================================
+# КП-ПАНЕЛЬ — ВСЯ МОЩЬ
+# ============================================================
+class KPPanelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+
+    @discord.ui.button(label="💰 Выдать деньги всем", style=discord.ButtonStyle.success, custom_id="kp_massgive")
+    async def massgive(self, interaction, button):
+        await interaction.response.send_modal(KPMassGiveModal())
+
+    @discord.ui.button(label="🎭 Выдать роль всем", style=discord.ButtonStyle.primary, custom_id="kp_massrole")
+    async def massrole(self, interaction, button):
+        await interaction.response.send_modal(KPMassRoleModal())
+
+    @discord.ui.button(label="📢 Глобальный анонс", style=discord.ButtonStyle.primary, custom_id="kp_announce")
+    async def announce(self, interaction, button):
+        await interaction.response.send_modal(KPAnnounceModal())
+
+    @discord.ui.button(label="🧹 Wipe экономики", style=discord.ButtonStyle.danger, custom_id="kp_wipe")
+    async def wipe(self, interaction, button):
+        await interaction.response.send_message(
+            "⚠️ Wipe **всей** экономики. Подтверди: `!kpwipe confirm`",
+            ephemeral=True,
+        )
+
+    @discord.ui.button(label="🔨 Масс-кик", style=discord.ButtonStyle.danger, custom_id="kp_masskick")
+    async def masskick(self, interaction, button):
+        await interaction.response.send_modal(KPMassKickModal())
+
+    @discord.ui.button(label="🕵️ Слежка (DM-лог)", style=discord.ButtonStyle.secondary, custom_id="kp_snoop")
+    async def snoop(self, interaction, button):
+        await interaction.response.send_message(
+            "🕵️ Слежка активна: все сообщения в этом канале будут дублироваться в ЛС КП (пока не выключишь).\n"
+            "Используй `!snoop off` для выключения.",
+            ephemeral=True,
+        )
+        bot._snoop_channel = interaction.channel.id
+        bot._snoop_user = interaction.user.id
+
+
+class KPMassGiveModal(discord.ui.Modal, title="Выдать деньги всем"):
+    amount = discord.ui.TextInput(label="Сумма", style=discord.TextStyle.short, max_length=10)
+    reason = discord.ui.TextInput(label="Причина", style=discord.TextStyle.short, max_length=200, required=False)
+    def __init__(self):
+        super().__init__()
+        self.add_item(self.amount)
+        self.add_item(self.reason)
+    async def on_submit(self, interaction):
+        try: amt = int(self.amount.value)
+        except: return await interaction.response.send_message("❌ Неверная сумма.", ephemeral=True)
+        conn = db(); c = conn.cursor()
+        c.execute("UPDATE users SET balance = balance + ?", (amt,))
+        conn.commit(); conn.close()
+        await interaction.response.send_message(f"✅ Всем выдано по **{amt}$**. Причина: {self.reason.value or '—'}", ephemeral=True)
+        await bot_log(f"KP MASSGIVE: {interaction.user.mention} выдал всем по {amt}$")
+
+
+class KPMassRoleModal(discord.ui.Modal, title="Выдать роль всем"):
+    role_id = discord.ui.TextInput(label="ID роли", style=discord.TextStyle.short, max_length=25)
+    def __init__(self):
+        super().__init__()
+        self.add_item(self.role_id)
+    async def on_submit(self, interaction):
+        try: rid = int(self.role_id.value)
+        except: return await interaction.response.send_message("❌ Неверный ID.", ephemeral=True)
+        role = interaction.guild.get_role(rid)
+        if not role: return await interaction.response.send_message("❌ Роль не найдена.", ephemeral=True)
+        cnt = 0
+        for m in interaction.guild.members:
+            if not m.bot and role not in m.roles:
+                try: await m.add_roles(role); cnt += 1
+                except: pass
+        await interaction.response.send_message(f"✅ Роль **{role.name}** выдана **{cnt}** участникам.", ephemeral=True)
+        await bot_log(f"KP MASSROLE: {interaction.user.mention} выдал {role.name} ({cnt})")
+
+
+class KPAnnounceModal(discord.ui.Modal, title="Глобальный анонс"):
+    text = discord.ui.TextInput(label="Текст", style=discord.TextStyle.paragraph, max_length=1000)
+    def __init__(self):
+        super().__init__()
+        self.add_item(self.text)
+    async def on_submit(self, interaction):
+        ch = bot.get_channel(FACTION_NEWS_CHANNEL_ID)
+        if not ch: return await interaction.response.send_message("❌ Канал новостей не найден.", ephemeral=True)
+        emb = discord.Embed(title="📢 ОБЪЯВЛЕНИЕ", description=self.text.value, color=discord.Color.gold())
+        emb.set_footer(text=f"От: {interaction.user}")
+        await ch.send(embed=emb)
+        await interaction.response.send_message("✅ Анонс отправлен.", ephemeral=True)
+
+
+class KPMassKickModal(discord.ui.Modal, title="Масс-кик"):
+    role_id = discord.ui.TextInput(label="ID роли для кика", style=discord.TextStyle.short, max_length=25)
+    reason = discord.ui.TextInput(label="Причина", style=discord.TextStyle.short, max_length=200)
+    def __init__(self):
+        super().__init__()
+        self.add_item(self.role_id)
+        self.add_item(self.reason)
+    async def on_submit(self, interaction):
+        try: rid = int(self.role_id.value)
+        except: return await interaction.response.send_message("❌ Неверный ID.", ephemeral=True)
+        role = interaction.guild.get_role(rid)
+        if not role: return await interaction.response.send_message("❌ Роль не найдена.", ephemeral=True)
+        cnt = 0
+        for m in role.members:
+            if m.id == bot.user.id: continue
+            try: await m.kick(reason=f"KP masskick: {self.reason.value}"); cnt += 1
+            except: pass
+        await interaction.response.send_message(f"👢 Кикнуто: **{cnt}** участников с ролью {role.name}.", ephemeral=True)
+
+
+@bot.command(name='kp')
+@is_kp()
+async def kp_panel_cmd(ctx):
+    """Панель КП (Команда Проекта)."""
+    emb = discord.Embed(
+        title="👑 КП-ПАНЕЛЬ",
+        description="Абсолютная власть над сервером.",
+        color=discord.Color.gold(),
+    )
+    await ctx.send(embed=emb, view=KPPanelView())
+
+
+# КП может влиять на всё
+@bot.command(name='kpwipe')
+@is_kp()
+async def kpwipe_cmd(ctx, confirm: str = ""):
+    if confirm.lower() != "confirm":
+        return await ctx.send("⚠️ Wipe экономики. Подтверди: `!kpwipe confirm`")
+    conn = db(); c = conn.cursor()
+    c.execute("UPDATE users SET balance = ?", (DEFAULT_BALANCE,))
+    c.execute("UPDATE factions SET balance = 0")
+    conn.commit(); conn.close()
+    await ctx.send("✅ Wipe выполнен.")
+
+
+@bot.command(name='kpsay')
+@is_kp()
+async def kpsay_cmd(ctx, channel: discord.TextChannel, *, text: str):
+    """КП может написать от имени бота в любой канал."""
+    await channel.send(text)
+    await ctx.send("✅ Отправлено.", ephemeral=True)
+
+
+@bot.command(name='kpmember')
+@is_kp()
+async def kpmember_cmd(ctx, member: discord.Member):
+    """Полная информация о пользователе."""
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT balance FROM users WHERE user_id = ?", (member.id,))
+    r = c.fetchone(); bal = r[0] if r else DEFAULT_BALANCE
+    c.execute("SELECT COUNT(*) FROM warns WHERE user_id = ? AND active = 1", (member.id,))
+    w = c.fetchone()[0]
+    c.execute("SELECT COUNT(*) FROM admin_warns WHERE user_id = ? AND active = 1", (member.id,))
+    aw = c.fetchone()[0]
+    conn.close()
+    roles = [r.mention for r in member.roles if r.name != "@everyone"]
+    emb = discord.Embed(title=f"👤 {member}", color=discord.Color.dark_gold())
+    emb.set_thumbnail(url=member.display_avatar.url)
+    emb.add_field(name="ID", value=f"`{member.id}`", inline=True)
+    emb.add_field(name="💰 Баланс", value=f"{bal}$", inline=True)
+    emb.add_field(name="⚠️ Варны", value=f"{w}", inline=True)
+    emb.add_field(name="⚠️ Админ-варны", value=f"{aw}/5", inline=True)
+    emb.add_field(name="🎭 Роли", value=" ".join(roles[:30]) or "—", inline=False)
+    emb.set_footer(text=f"Создан: {member.created_at.strftime('%d.%m.%Y')}")
+    await ctx.send(embed=emb)
+
+
+@bot.command(name='kpserverinfo')
+@is_kp()
+async def kpserverinfo_cmd(ctx):
+    g = ctx.guild
+    emb = discord.Embed(title=f"📊 {g.name}", color=discord.Color.gold())
+    emb.add_field(name="Участники", value=g.member_count, inline=True)
+    emb.add_field(name="Боты", value=sum(1 for m in g.members if m.bot), inline=True)
+    emb.add_field(name="Онлайн", value=sum(1 for m in g.members if m.status != discord.Status.offline), inline=True)
+    emb.add_field(name="Каналы", value=len(g.channels), inline=True)
+    emb.add_field(name="Роли", value=len(g.roles), inline=True)
+    emb.add_field(name="Бусты", value=g.premium_subscription_count, inline=True)
+    await ctx.send(embed=emb)
+
+
+@bot.command(name='kpsnoop')
+@is_kp()
+async def kpsnoop_cmd(ctx, action: str = "on"):
+    if action == "off":
+        bot._snoop_channel = None
+        return await ctx.send("🕵️ Слежка выключена.")
+    bot._snoop_channel = ctx.channel.id
+    bot._snoop_user = ctx.author.id
+    await ctx.send(f"🕵️ Слежка включена за {ctx.channel.mention}. Отправь `!kpsnoop off` для выключения.")
+
+
+@bot.command(name='kpclear')
+@is_kp()
+async def kpclear_cmd(ctx, amount: int = 100):
+    if amount < 1 or amount > 1000:
+        return await ctx.send("1-1000.")
+    deleted = await ctx.channel.purge(limit=amount + 1)
+    await ctx.send(f"🧹 Удалено {len(deleted) - 1}.", delete_after=5)
+
+
+@bot.command(name='kpshutdown')
+@is_kp()
+async def kpshutdown_cmd(ctx):
+    """Полный выключение бота (КП)."""
+    await ctx.send("🛑 Выключение бота через 5 секунд…")
+    await asyncio.sleep(5)
+    await bot.close()
+
+# ============================================================
+# СБРОС СТАТИСТИКИ АДМИНИСТРАЦИИ
+# ============================================================
+@bot.command(name='resetstats')
+@curator_admin_check()
+async def resetstats_cmd(ctx, member: discord.Member = None):
+    """Сброс статистики админа (или всей администрации). Только куратор админов / КП / D-Member."""
+    if member:
+        conn = db(); c = conn.cursor()
+        c.execute("DELETE FROM admin_ratings WHERE admin_id = ?", (member.id,))
+        c.execute("DELETE FROM duty_log WHERE admin_id = ?", (member.id,))
+        c.execute("DELETE FROM admin_duty WHERE admin_id = ?", (member.id,))
+        c.execute("UPDATE admin_tasks SET status = 'cancelled' WHERE admin_id = ? AND status = 'active'", (member.id,))
+        conn.commit(); conn.close()
+        await ctx.send(f"🧹 Статистика {member.mention} сброшена.")
+        audit("resetstats", ctx.author.id, member.id)
+        return
+    await ctx.send(
+        "⚠️ Сброс **ВСЕЙ** статистики администрации. Подтверди: `!resetstats confirm` (30 сек)"
+    )
+    def check(m):
+        return m.author.id == ctx.author.id and m.content.strip().lower() == "!resetstats confirm"
+    try:
+        await bot.wait_for("message", timeout=30, check=check)
+    except asyncio.TimeoutError:
+        return await ctx.send("❌ Отменено.")
+    conn = db(); c = conn.cursor()
+    c.execute("DELETE FROM admin_ratings")
+    c.execute("DELETE FROM duty_log")
+    c.execute("DELETE FROM admin_duty")
+    c.execute("UPDATE admin_tasks SET status = 'cancelled' WHERE status = 'active'")
+    conn.commit(); conn.close()
+    await ctx.send("🧹 **Статистика всей администрации сброшена.**")
+    await bot_log(f"RESETSTATS: {ctx.author.mention} сбросил статистику администрации")
+    audit("resetstats_all", ctx.author.id)
 
 @bot.command(name='admincheck')
 @curator_admin_check()
