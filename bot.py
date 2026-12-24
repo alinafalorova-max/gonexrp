@@ -1073,18 +1073,15 @@ class BlackjackView(discord.ui.View):
         await interaction.response.edit_message(content=msg, view=self)
 
     def _lucky_card(self) -> int:
-        """Возвращает 'удобную' карту для счастливого игрока (чтобы не перебрать)."""
-        # Если сумма > 17 — тянем маленькую (2-6), чтобы остаться в 19-21
+        """Подкрутка карты: чтобы сумма была 18–21, но перебор ВОЗМОЖЕН если жадничать."""
         if self.user_total >= 17:
             return random.choice([2, 3, 4, 5, 6])
-        # Если сумма 12-16 — тянем 4-8, чтобы добрать до 18-21
         if self.user_total >= 12:
             return random.choice([4, 5, 6, 7, 8])
-        # Если сумма < 12 — тянем 6-10, чтобы поднять
         return random.choice([6, 7, 8, 9, 10])
 
     def _lucky_win(self) -> bool:
-        """70% шанс победы, если счастливый игрок."""
+        """70% шанс победы (только если он НЕ перебрал и у бота НЕ больше)."""
         return self.is_lucky and random.random() < LUCKY_WIN_CHANCE
 
     @discord.ui.button(label="🃏 Ещё", style=discord.ButtonStyle.primary)
@@ -1094,7 +1091,6 @@ class BlackjackView(discord.ui.View):
         if self.finished:
             return
 
-        # Подкрутка карты для счастливого
         if self.is_lucky:
             card = self._lucky_card()
         else:
@@ -1102,6 +1098,7 @@ class BlackjackView(discord.ui.View):
 
         self.user_total += card
 
+        # ПЕРЕБОР = ПРОИГРЫШ. ВСЕГДА. БЕЗ ИСКЛЮЧЕНИЙ.
         if self.user_total > 21:
             update_balance(self.user.id, -self.bet)
             await self._finish(
@@ -1126,8 +1123,28 @@ class BlackjackView(discord.ui.View):
         while self.bot_total < 17:
             self.bot_total += self.deck.pop()
 
-        # 70% принудительная победа для счастливого (если он не перебрал)
-        if self._lucky_win() and self.user_total <= 21:
+        # ⚠️ Сначала проверяем ПЕРЕБОР ИГРОКА (уже невозможно — мы в stand, но на всякий)
+        if self.user_total > 21:
+            update_balance(self.user.id, -self.bet)
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}** (перебор)\n😢 Поражение. -{self.bet}$"
+            )
+            return
+
+        # ⚠️ Перебор БОТА — победа игрока (честно)
+        if self.bot_total > 21:
+            update_balance(self.user.id, self.bet)
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}** (перебор)\n🎉 Победа! +{self.bet}$"
+            )
+            return
+
+        # ⚠️ У БОТА БОЛЬШЕ — ПРОИГРЫШ (даже для счастливого!)
+        # НО: счастливый может "вытянуть" 70% победу ТОЛЬКО если у него >= у бота
+        # (т.е. подкрутка работает только когда он не проигрывает по очкам)
+        if self.user_total > self.bot_total:
             update_balance(self.user.id, self.bet)
             await self._finish(
                 interaction,
@@ -1135,30 +1152,27 @@ class BlackjackView(discord.ui.View):
             )
             return
 
-        # Обычная логика
-        if self.bot_total > 21:
-            update_balance(self.user.id, self.bet)
-            await self._finish(
-                interaction,
-                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}** (перебор)\n🎉 Победа! +{self.bet}$"
-            )
-        elif self.user_total > self.bot_total:
-            update_balance(self.user.id, self.bet)
-            await self._finish(
-                interaction,
-                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🎉 Победа! +{self.bet}$"
-            )
-        elif self.user_total == self.bot_total:
-            await self._finish(
-                interaction,
-                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🤝 Ничья."
-            )
-        else:
-            update_balance(self.user.id, -self.bet)
-            await self._finish(
-                interaction,
-                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n😢 Поражение. -{self.bet}$"
-            )
+        if self.user_total == self.bot_total:
+            # при равенстве — 70% шанс для счастливого выиграть, иначе ничья
+            if self._lucky_win():
+                update_balance(self.user.id, self.bet)
+                await self._finish(
+                    interaction,
+                    f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🎉 Победа! +{self.bet}$"
+                )
+            else:
+                await self._finish(
+                    interaction,
+                    f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🤝 Ничья."
+                )
+            return
+
+        # У БОТА БОЛЬШЕ — ПРОИГРЫШ ВСЕГДА (даже для счастливого)
+        update_balance(self.user.id, -self.bet)
+        await self._finish(
+            interaction,
+            f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n😢 Поражение. -{self.bet}$"
+        )
 
 
 @bot.command(name='blackjack')
