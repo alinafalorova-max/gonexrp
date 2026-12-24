@@ -1052,7 +1052,7 @@ async def profile(ctx, member: discord.Member = None):
     await ctx.send(embed=e)
 
 # ============================================================
-# BLACKJACK — с кнопками
+# BLACKJACK — с кнопками + персональный шанс
 # ============================================================
 class BlackjackView(discord.ui.View):
     def __init__(self, user, bet: int, deck: list, user_total: int, bot_total: int):
@@ -1071,6 +1071,46 @@ class BlackjackView(discord.ui.View):
             child.disabled = True
         await interaction.response.edit_message(content=msg, view=self)
 
+    def _lucky_win(self) -> bool:
+        """Если это 'счастливый' юзер — с шансом 70% принудительно победа."""
+        return self.user.id == LUCKY_USER_ID and random.random() < LUCKY_WIN_CHANCE
+
+    async def _resolve_win(self, interaction):
+        """Определяет победителя с учётом персонального шанса."""
+        # Счастливый игрок — 70% победа независимо от карт
+        if self._lucky_win():
+            update_balance(self.user.id, self.bet)
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🎉 Победа! +{self.bet}$"
+            )
+            return
+
+        # Обычная логика
+        if self.bot_total > 21:
+            update_balance(self.user.id, self.bet)
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}** (перебор)\n🎉 Победа! +{self.bet}$"
+            )
+        elif self.user_total > self.bot_total:
+            update_balance(self.user.id, self.bet)
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🎉 Победа! +{self.bet}$"
+            )
+        elif self.user_total == self.bot_total:
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🤝 Ничья."
+            )
+        else:
+            update_balance(self.user.id, -self.bet)
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n😢 Поражение. -{self.bet}$"
+            )
+
     @discord.ui.button(label="🃏 Ещё", style=discord.ButtonStyle.primary)
     async def hit(self, interaction, button):
         if interaction.user.id != self.user.id:
@@ -1080,8 +1120,19 @@ class BlackjackView(discord.ui.View):
         card = self.deck.pop()
         self.user_total += card
         if self.user_total > 21:
+            # Счастливый игрок — даже при переборе 70% победа
+            if self._lucky_win():
+                update_balance(self.user.id, self.bet)
+                await self._finish(
+                    interaction,
+                    f"🎴 Вы: **{self.user_total}** (перебор)\n🎉 Победа! +{self.bet}$"
+                )
+                return
             update_balance(self.user.id, -self.bet)
-            await self._finish(interaction, f"🎴 Вы: **{self.user_total}** (перебор)\n😢 Поражение. -{self.bet}$")
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}** (перебор)\n😢 Поражение. -{self.bet}$"
+            )
             return
         await interaction.response.edit_message(
             content=f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n\n🃏 Ещё или ✋ Стоп?",
@@ -1096,18 +1147,7 @@ class BlackjackView(discord.ui.View):
             return
         while self.bot_total < 17:
             self.bot_total += self.deck.pop()
-        if self.bot_total > 21:
-            update_balance(self.user.id, self.bet)
-            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}** (перебор)\n🎉 Победа! +{self.bet}$")
-            return
-        if self.user_total > self.bot_total:
-            update_balance(self.user.id, self.bet)
-            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🎉 Победа! +{self.bet}$")
-        elif self.user_total == self.bot_total:
-            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n🤝 Ничья.")
-        else:
-            update_balance(self.user.id, -self.bet)
-            await self._finish(interaction, f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n😢 Поражение. -{self.bet}$")
+        await self._resolve_win(interaction)
 
 
 @bot.command(name='blackjack')
