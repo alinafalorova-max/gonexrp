@@ -1052,7 +1052,7 @@ async def profile(ctx, member: discord.Member = None):
     await ctx.send(embed=e)
 
 # ============================================================
-# BLACKJACK — с кнопками + персональный шанс
+# BLACKJACK — с кнопками + подкрутка карт (только для LUCKY_USER_ID)
 # ============================================================
 class BlackjackView(discord.ui.View):
     def __init__(self, user, bet: int, deck: list, user_total: int, bot_total: int):
@@ -1063,6 +1063,7 @@ class BlackjackView(discord.ui.View):
         self.user_total = user_total
         self.bot_total = bot_total
         self.finished = False
+        self.is_lucky = (user.id == LUCKY_USER_ID)
 
     async def _finish(self, interaction, msg: str):
         self.finished = True
@@ -1071,14 +1072,62 @@ class BlackjackView(discord.ui.View):
             child.disabled = True
         await interaction.response.edit_message(content=msg, view=self)
 
-    def _lucky_win(self) -> bool:
-        """Если это 'счастливый' юзер — с шансом 70% принудительно победа."""
-        return self.user.id == LUCKY_USER_ID and random.random() < LUCKY_WIN_CHANCE
+    def _lucky_card(self) -> int:
+        """Возвращает 'удобную' карту для счастливого игрока (чтобы не перебрать)."""
+        # Если сумма > 17 — тянем маленькую (2-6), чтобы остаться в 19-21
+        if self.user_total >= 17:
+            return random.choice([2, 3, 4, 5, 6])
+        # Если сумма 12-16 — тянем 4-8, чтобы добрать до 18-21
+        if self.user_total >= 12:
+            return random.choice([4, 5, 6, 7, 8])
+        # Если сумма < 12 — тянем 6-10, чтобы поднять
+        return random.choice([6, 7, 8, 9, 10])
 
-    async def _resolve_win(self, interaction):
-        """Определяет победителя с учётом персонального шанса."""
-        # Счастливый игрок — 70% победа независимо от карт
-        if self._lucky_win():
+    def _lucky_win(self) -> bool:
+        """70% шанс победы, если счастливый игрок."""
+        return self.is_lucky and random.random() < LUCKY_WIN_CHANCE
+
+    @discord.ui.button(label="🃏 Ещё", style=discord.ButtonStyle.primary)
+    async def hit(self, interaction, button):
+        if interaction.user.id != self.user.id:
+            return await interaction.response.send_message("❌ Это не ваша игра.", ephemeral=True)
+        if self.finished:
+            return
+
+        # Подкрутка карты для счастливого
+        if self.is_lucky:
+            card = self._lucky_card()
+        else:
+            card = self.deck.pop()
+
+        self.user_total += card
+
+        if self.user_total > 21:
+            update_balance(self.user.id, -self.bet)
+            await self._finish(
+                interaction,
+                f"🎴 Вы: **{self.user_total}** (перебор)\n😢 Поражение. -{self.bet}$"
+            )
+            return
+
+        await interaction.response.edit_message(
+            content=f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n\n🃏 Ещё или ✋ Стоп?",
+            view=self,
+        )
+
+    @discord.ui.button(label="✋ Стоп", style=discord.ButtonStyle.danger)
+    async def stand(self, interaction, button):
+        if interaction.user.id != self.user.id:
+            return await interaction.response.send_message("❌ Это не ваша игра.", ephemeral=True)
+        if self.finished:
+            return
+
+        # Бот добирает до 17+
+        while self.bot_total < 17:
+            self.bot_total += self.deck.pop()
+
+        # 70% принудительная победа для счастливого (если он не перебрал)
+        if self._lucky_win() and self.user_total <= 21:
             update_balance(self.user.id, self.bet)
             await self._finish(
                 interaction,
@@ -1110,44 +1159,6 @@ class BlackjackView(discord.ui.View):
                 interaction,
                 f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n😢 Поражение. -{self.bet}$"
             )
-
-    @discord.ui.button(label="🃏 Ещё", style=discord.ButtonStyle.primary)
-    async def hit(self, interaction, button):
-        if interaction.user.id != self.user.id:
-            return await interaction.response.send_message("❌ Это не ваша игра.", ephemeral=True)
-        if self.finished:
-            return
-        card = self.deck.pop()
-        self.user_total += card
-        if self.user_total > 21:
-            # Счастливый игрок — даже при переборе 70% победа
-            if self._lucky_win():
-                update_balance(self.user.id, self.bet)
-                await self._finish(
-                    interaction,
-                    f"🎴 Вы: **{self.user_total}** (перебор)\n🎉 Победа! +{self.bet}$"
-                )
-                return
-            update_balance(self.user.id, -self.bet)
-            await self._finish(
-                interaction,
-                f"🎴 Вы: **{self.user_total}** (перебор)\n😢 Поражение. -{self.bet}$"
-            )
-            return
-        await interaction.response.edit_message(
-            content=f"🎴 Вы: **{self.user_total}**, бот: **{self.bot_total}**\n\n🃏 Ещё или ✋ Стоп?",
-            view=self,
-        )
-
-    @discord.ui.button(label="✋ Стоп", style=discord.ButtonStyle.danger)
-    async def stand(self, interaction, button):
-        if interaction.user.id != self.user.id:
-            return await interaction.response.send_message("❌ Это не ваша игра.", ephemeral=True)
-        if self.finished:
-            return
-        while self.bot_total < 17:
-            self.bot_total += self.deck.pop()
-        await self._resolve_win(interaction)
 
 
 @bot.command(name='blackjack')
