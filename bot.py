@@ -2488,7 +2488,7 @@ async def cu_gzl(ctx, m: discord.Member):
                 return await ctx.send("❌ Нет фракции без зама. Сначала создай лидера (`!cugiveleader`).")
             fid = row[0]
             c.execute("UPDATE custom_factions SET deputy_id = ? WHERE id = ?", (m.id, fid))
-            c.execute("INSERT OR IGNORE INTO custom_faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)",
+            c.execute("SELECT accepted_by, COUNT(*) FROM tickets WHERE accepted_by IS NOT NULL AND status IN ('closed','accepted') GROUP BY accepted_by ORDER BY COUNT(*) DESC LIMIT 10")
                       (fid, m.id, datetime.utcnow().isoformat()))
         conn.commit(); conn.close()
         await ctx.send(f"🥈 {m.mention} — Зам пользовательской фракции #{fid}.")
