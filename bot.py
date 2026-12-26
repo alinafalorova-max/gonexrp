@@ -1726,6 +1726,10 @@ async def wipe_cmd(ctx, confirm: str = ""):
         c.execute("DELETE FROM contracts")
         c.execute("DELETE FROM faction_events")
         c.execute("DELETE FROM faction_event_participants")
+        c.execute("DELETE FROM as_warehouse")
+        c.execute("DELETE FROM user_drugs")
+        c.execute("DELETE FROM active_drugs")
+        c.execute("DELETE FROM captured_points")
         conn.commit(); conn.close()
         await ctx.send(f"✅ **WIPE выполнен.** Балансы → {DEFAULT_BALANCE}$, казны → 0$, контракты и события удалены.")
         await bot_log(f"WIPE: {ctx.author.mention} обнулил экономику")
@@ -2283,6 +2287,45 @@ async def csgiveing_as_cmd(ctx, ingredient: str, amount: int):
     await ctx.send(f"✅ {INGREDIENTS[ingredient]['emoji']} {INGREDIENTS[ingredient]['name']} — **+{amount}г** на склад Ас-Сайф.")
     await bot_log(f"csgiveing_as: {ctx.author.mention} → {ingredient} +{amount}г")
     audit("csgiveing_as", ctx.author.id, details=f"{ingredient} +{amount}г")
+
+@bot.command(name='csremoveing_as')
+@curator_sys_check()
+async def csremoveing_as_cmd(ctx, item: str, amount: int = None):
+    """Забрать ингредиент или наркотик со склада Ас-Сайф."""
+    item = item.lower()
+    conn = db(); c = conn.cursor()
+
+    # Проверяем: ингредиент или наркотик?
+    if item in INGREDIENTS:
+        key = item
+        label = f"{INGREDIENTS[item]['emoji']} {INGREDIENTS[item]['name']}"
+        table_key = item
+    elif item in DRUGS:
+        key = f"drug_{item}"
+        label = f"{DRUGS[item]['emoji']} {DRUGS[item]['name']}"
+        table_key = key
+    else:
+        conn.close()
+        return await ctx.send(f"❌ Неизвестный предмет. Доступные ингредиенты: `{', '.join(INGREDIENTS.keys())}`\nНаркотики: `{', '.join(DRUGS.keys())}`")
+
+    c.execute("SELECT amount FROM as_warehouse WHERE item = ?", (table_key,))
+    row = c.fetchone()
+    if not row or row[0] <= 0:
+        conn.close()
+        return await ctx.send(f"❌ На складе нет **{label}**.")
+
+    have = row[0]
+    if amount is None or amount <= 0:
+        amount = have  # если не указано — забрать всё
+    if amount > have:
+        conn.close()
+        return await ctx.send(f"❌ На складе только **{have}г** {label}.")
+
+    c.execute("UPDATE as_warehouse SET amount = amount - ? WHERE item = ?", (amount, table_key))
+    conn.commit(); conn.close()
+    await ctx.send(f"🗑️ Со склада забрано: {label} — **{amount}г**. Осталось: **{have - amount}г**.")
+    await bot_log(f"csremoveing_as: {ctx.author.mention} → {table_key} -{amount}г")
+    audit("csremoveing_as", ctx.author.id, details=f"{table_key} -{amount}г")
 
 @bot.command(name='asinglist')
 async def asinglist_cmd(ctx):
