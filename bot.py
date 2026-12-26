@@ -1290,7 +1290,7 @@ class RadioPanelView(discord.ui.View):
             return
         await interaction.response.send_modal(RadioModal("190", R190_CHANNEL_ID, "Рация 190Гц (от себя)", anonymous=False))
 
-    @discord.ui.button(label="📻 190 Гц (анонимно)", style=discord.ButtonStyle.dark, custom_id="radio_190_anon")
+    @discord.ui.button(label="📻 190 Гц (анонимно)", style=discord.ButtonStyle.secondary, custom_id="radio_190_anon")
     async def radio_190_anon(self, interaction, button):
         if not has_any_role(interaction.user, [ROLE_KANG, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
             return await interaction.response.send_message("❌ Нужна роль KANG.", ephemeral=True)
