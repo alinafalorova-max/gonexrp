@@ -2284,6 +2284,31 @@ async def csgiveing_as_cmd(ctx, ingredient: str, amount: int):
     await bot_log(f"csgiveing_as: {ctx.author.mention} → {ingredient} +{amount}г")
     audit("csgiveing_as", ctx.author.id, details=f"{ingredient} +{amount}г")
 
+@bot.command(name='asinglist')
+async def asinglist_cmd(ctx):
+    """Список ингредиентов и рецептов для Ас-Сайф."""
+    emb = discord.Embed(
+        title="🧪 Ингредиенты и рецепты (Ас-Сайф)",
+        description="Куратор системных выдаёт ингредиенты командой:\n`!csgiveing_as <ингредиент> <граммы>`",
+        color=discord.Color.dark_green(),
+    )
+
+    # --- ингредиенты ---
+    ing_lines = []
+    for key, data in INGREDIENTS.items():
+        ing_lines.append(f"{data['emoji']} `{key}` — {data['name']}")
+    emb.add_field(name="📦 Ингредиенты", value="\n".join(ing_lines), inline=False)
+
+    # --- рецепты ---
+    recipe_lines = []
+    for drug, recipe in DRUG_RECIPES.items():
+        parts = [f"{INGREDIENTS[i]['name']} ×{amt}г" for i, amt in recipe.items()]
+        recipe_lines.append(f"{DRUGS[drug]['emoji']} **{DRUGS[drug]['name']}** — " + ", ".join(parts))
+    emb.add_field(name="🧪 Рецепты (на 100г)", value="\n".join(recipe_lines), inline=False)
+
+    emb.set_footer(text="!createdrug <наркотик> [граммы] — сварить (лидер/зам Ас-Сайф)")
+    await ctx.send(embed=emb)
+
 # --- Крафт наркотиков ---
 @bot.command(name='createdrug')
 async def createdrug_cmd(ctx, drug: str, grams: int = DRUG_BATCH_GRAMS):
