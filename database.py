@@ -97,6 +97,38 @@ def init_db():
         started_at TEXT,
         ended_at TEXT
     )''')
+    
+        c.execute('''CREATE TABLE IF NOT EXISTS as_warehouse (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item TEXT UNIQUE,
+        amount INTEGER DEFAULT 0
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS user_drugs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        drug TEXT,
+        grams INTEGER DEFAULT 0,
+        UNIQUE(user_id, drug)
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS active_drugs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        drug TEXT,
+        started_at TEXT,
+        ends_at TEXT,
+        active BOOLEAN DEFAULT 1
+    )''')
+    
+        c.execute('''CREATE TABLE IF NOT EXISTS leader_warns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER,
+        mod_id INTEGER,
+        reason TEXT,
+        active BOOLEAN DEFAULT 1,
+        created_at TEXT DEFAULT NULL
+    )''')
 
     def _cols(t):
         c.execute(f"PRAGMA table_info({t})")
