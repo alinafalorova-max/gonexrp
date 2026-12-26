@@ -3150,23 +3150,30 @@ class KPAnnounceModal(discord.ui.Modal, title="Глобальный анонс")
 
 
 class KPMassKickModal(discord.ui.Modal, title="Масс-кик"):
-    role_id = discord.ui.TextInput(label="ID роли для кика", style=discord.TextStyle.short, max_length=25)
-    reason = discord.ui.TextInput(label="Причина", style=discord.TextStyle.short, max_length=200)
     def __init__(self):
         super().__init__()
+        self.role_id = discord.ui.TextInput(label="ID роли", style=discord.TextStyle.short, max_length=25, custom_id="kp_kick_role")
+        self.reason = discord.ui.TextInput(label="Причина", style=discord.TextStyle.short, max_length=200, custom_id="kp_kick_reason")
         self.add_item(self.role_id)
         self.add_item(self.reason)
+
     async def on_submit(self, interaction):
-        try: rid = int(self.role_id.value)
-        except: return await interaction.response.send_message("❌ Неверный ID.", ephemeral=True)
+        try:
+            rid = int(self.role_id.value)
+        except ValueError:
+            return await interaction.response.send_message("❌ Неверный ID.", ephemeral=True)
         role = interaction.guild.get_role(rid)
-        if not role: return await interaction.response.send_message("❌ Роль не найдена.", ephemeral=True)
+        if not role:
+            return await interaction.response.send_message("❌ Роль не найдена.", ephemeral=True)
         cnt = 0
         for m in role.members:
-            if m.id == bot.user.id: continue
-            try: await m.kick(reason=f"KP masskick: {self.reason.value}"); cnt += 1
+            if m.id == bot.user.id:
+                continue
+            try:
+                await m.kick(reason=f"KP masskick: {self.reason.value}")
+                cnt += 1
             except: pass
-        await interaction.response.send_message(f"👢 Кикнуто: **{cnt}** участников с ролью {role.name}.", ephemeral=True)
+        await interaction.response.send_message(f"👢 Кикнуто: **{cnt}**.", ephemeral=True)
 
 
 @bot.command(name='kp')
