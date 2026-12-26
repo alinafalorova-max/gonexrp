@@ -121,7 +121,7 @@ def init_db():
         active BOOLEAN DEFAULT 1
     )''')
     
-        c.execute('''CREATE TABLE IF NOT EXISTS leader_warns (
+    c.execute('''CREATE TABLE IF NOT EXISTS leader_warns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER,
         mod_id INTEGER,
