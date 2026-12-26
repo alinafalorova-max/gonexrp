@@ -143,3 +143,11 @@ def user_command_channel_only():
             return True
         raise commands.CheckFailure("only_commands_channel")
     return commands.check(predicate)
+    
+def is_as_member(member):
+    return discord.utils.get(member.roles, id=ROLE_AS) is not None
+
+def is_as_leader_or_deputy(member):
+    if not is_as_member(member): return False
+    return (discord.utils.get(member.roles, id=LEADER_SYS_ID) is not None or
+            discord.utils.get(member.roles, id=DEPUTY_SYS_ID) is not None)
