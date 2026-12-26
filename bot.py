@@ -2474,13 +2474,11 @@ async def cu_gzl(ctx, m: discord.Member):
     try:
         await m.add_roles(ctx.guild.get_role(DEPUTY_USER_ID), ctx.guild.get_role(USER_FACTION_ROLE_ID))
         conn = db(); c = conn.cursor()
-        # ищем фракцию, где m — не лидер (берём первую попавшуюся без зама или где он уже)
         c.execute("SELECT id FROM custom_factions WHERE deputy_id = ?", (m.id,))
         row = c.fetchone()
         if row:
             fid = row[0]
         else:
-            # ищем фракцию без зама (или любую) — куратор укажет, но для простоты — первая без deputy
             c.execute("SELECT id FROM custom_factions WHERE deputy_id IS NULL ORDER BY id LIMIT 1")
             row = c.fetchone()
             if not row:
@@ -2488,7 +2486,7 @@ async def cu_gzl(ctx, m: discord.Member):
                 return await ctx.send("❌ Нет фракции без зама. Сначала создай лидера (`!cugiveleader`).")
             fid = row[0]
             c.execute("UPDATE custom_factions SET deputy_id = ? WHERE id = ?", (m.id, fid))
-            c.execute("SELECT accepted_by, COUNT(*) FROM tickets WHERE accepted_by IS NOT NULL AND status IN ('closed','accepted') GROUP BY accepted_by ORDER BY COUNT(*) DESC LIMIT 10")
+            c.execute("INSERT OR IGNORE INTO custom_faction_members (faction_id, user_id, joined_at) VALUES (?, ?, ?)",
                       (fid, m.id, datetime.utcnow().isoformat()))
         conn.commit(); conn.close()
         await ctx.send(f"🥈 {m.mention} — Зам пользовательской фракции #{fid}.")
@@ -2624,7 +2622,6 @@ class FactionDeleteView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=120)
         self.add_item(FactionDeleteSelect())
-
 
 @bot.command(name='curemovefaction')
 @curator_user_check()
