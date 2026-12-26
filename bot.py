@@ -2917,7 +2917,7 @@ class ADutyView(discord.ui.View):
     @discord.ui.button(label="📊 Статистика админов", style=discord.ButtonStyle.secondary, custom_id="aduty_stats")
     async def stats(self, interaction, button):
         conn = db(); c = conn.cursor()
-        c.execute("SELECT admin_id, COUNT(*) FROM tickets WHERE accepted_by IS NOT NULL AND status IN ('closed','accepted') GROUP BY admin_id ORDER BY COUNT(*) DESC LIMIT 10")
+        c.execute("SELECT accepted_by, COUNT(*) FROM tickets WHERE accepted_by IS NOT NULL AND status IN ('closed','accepted') GROUP BY accepted_by ORDER BY COUNT(*) DESC LIMIT 10")
         rows = c.fetchall(); conn.close()
         if not rows:
             return await interaction.response.send_message("Нет данных.", ephemeral=True)
@@ -3086,19 +3086,36 @@ class KPPanelView(discord.ui.View):
 
 
 class KPMassGiveModal(discord.ui.Modal, title="Выдать деньги всем"):
-    amount = discord.ui.TextInput(label="Сумма", style=discord.TextStyle.short, max_length=10)
-    reason = discord.ui.TextInput(label="Причина", style=discord.TextStyle.short, max_length=200, required=False)
     def __init__(self):
         super().__init__()
+        self.amount = discord.ui.TextInput(
+            label="Сумма",
+            style=discord.TextStyle.short,
+            max_length=10,
+            custom_id="kp_massgive_amount",
+        )
+        self.reason = discord.ui.TextInput(
+            label="Причина",
+            style=discord.TextStyle.short,
+            max_length=200,
+            required=False,
+            custom_id="kp_massgive_reason",
+        )
         self.add_item(self.amount)
         self.add_item(self.reason)
+
     async def on_submit(self, interaction):
-        try: amt = int(self.amount.value)
-        except: return await interaction.response.send_message("❌ Неверная сумма.", ephemeral=True)
+        try:
+            amt = int(self.amount.value)
+        except ValueError:
+            return await interaction.response.send_message("❌ Неверная сумма.", ephemeral=True)
         conn = db(); c = conn.cursor()
         c.execute("UPDATE users SET balance = balance + ?", (amt,))
         conn.commit(); conn.close()
-        await interaction.response.send_message(f"✅ Всем выдано по **{amt}$**. Причина: {self.reason.value or '—'}", ephemeral=True)
+        await interaction.response.send_message(
+            f"✅ Всем выдано по **{amt}$**. Причина: {self.reason.value or '—'}",
+            ephemeral=True,
+        )
         await bot_log(f"KP MASSGIVE: {interaction.user.mention} выдал всем по {amt}$")
 
 
