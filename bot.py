@@ -160,7 +160,7 @@ async def on_ready():
         bot.add_view(TicketControlView())
         bot.add_view(VoiceControlView())
         bot.add_view(RadioPanelView())
-        bot.add_view(TicketFormView())      # ← добавь
+        bot.add_view(TicketFormView())
         print('[READY] Views OK')
     except Exception as e: print(f'[READY] Views ошибка: {e}')
     try:
@@ -169,10 +169,10 @@ async def on_ready():
     except Exception as e: print(f'[READY] Войсы ошибка: {e}')
     if not hasattr(bot, "_weekly_task"):
         bot._weekly_task = bot.loop.create_task(weekly_top_loop())
-            if not hasattr(bot, "_drug_task"):
-        bot._drug_task = bot.loop.create_task(drug_effect_loop())
         bot._rotation_task = bot.loop.create_task(admin_rotation_loop())
         bot._capture_task = bot.loop.create_task(capture_reward_loop())
+    if not hasattr(bot, "_drug_task"):
+        bot._drug_task = bot.loop.create_task(drug_effect_loop())
     try: await bot.change_presence(activity=discord.Game(name="!panel - Все команды | GoneX RP"))
     except: pass
     print(f'[READY] Бот {bot.user} запущен!')
