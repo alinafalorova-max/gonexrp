@@ -98,7 +98,7 @@ def init_db():
         ended_at TEXT
     )''')
     
-        c.execute('''CREATE TABLE IF NOT EXISTS as_warehouse (
+    c.execute('''CREATE TABLE IF NOT EXISTS as_warehouse (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         item TEXT UNIQUE,
         amount INTEGER DEFAULT 0
