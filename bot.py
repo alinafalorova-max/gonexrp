@@ -169,6 +169,8 @@ async def on_ready():
     except Exception as e: print(f'[READY] Войсы ошибка: {e}')
     if not hasattr(bot, "_weekly_task"):
         bot._weekly_task = bot.loop.create_task(weekly_top_loop())
+            if not hasattr(bot, "_drug_task"):
+        bot._drug_task = bot.loop.create_task(drug_effect_loop())
         bot._rotation_task = bot.loop.create_task(admin_rotation_loop())
         bot._capture_task = bot.loop.create_task(capture_reward_loop())
     try: await bot.change_presence(activity=discord.Game(name="!panel - Все команды | GoneX RP"))
@@ -765,17 +767,10 @@ class TicketView(discord.ui.View):
                 existing_ch = guild.get_channel(ch_id)
                 if existing_ch:
                     if st == 'closed':
-                        try: created_dt = datetime.fromisoformat(created) if created else None
-                        except: created_dt = None
-                        if created_dt and (datetime.utcnow() - created_dt) > timedelta(days=3):
-                            try: await existing_ch.delete()
-                            except: pass
-                            c.execute("DELETE FROM tickets WHERE channel_id = ?", (ch_id,)); conn.commit()
-                        else:
-                            conn.close()
-                            return await interaction.response.send_message(
-                                f"❌ У вас есть закрытый тикет: <#{ch_id}>. Нажмите **🔓 Открыть** в нём.",
-                                ephemeral=True)
+                        conn.close()
+                        return await interaction.response.send_message(
+                            f"❌ У вас есть закрытый тикет: <#{ch_id}>. Нажмите **🔓 Открыть** в нём.",
+                            ephemeral=True)
                     else:
                         conn.close()
                         return await interaction.response.send_message(f"❌ У вас уже есть активный тикет: <#{ch_id}>", ephemeral=True)
@@ -819,24 +814,24 @@ class PanelSelect(discord.ui.Select):
     def __init__(self, author):
         self.author = author
         options = [discord.SelectOption(label="👤 Пользователь", value="user", description="Экономика, инфо, игры, войс")]
-        if has_any_role(author, [WHITELIST_ROLE_ID, ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+        if has_any_role(author, [WHITELIST_ROLE_ID, ADMIN_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="🛡️ Администратор", value="admin", description="Варны, mute, тикеты, смены"))
-        if has_any_role(author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+        if has_any_role(author, [PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="👑 Проект / S-Member", value="project", description="Управление доступами, wipe"))
-        if has_any_role(author, [S_MEMBER_ROLE_ID, PROJECT_ROLE_ID]):
+        if has_any_role(author, [S_MEMBER_ROLE_ID, PROJECT_ROLE_ID, D_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="💎 S-Member", value="smember", description="smgive, wipe"))
-        if has_any_role(author, [EVENT_MASTER_ROLE_ID, PROJECT_ROLE_ID]):
+        if has_any_role(author, [EVENT_MASTER_ROLE_ID, PROJECT_ROLE_ID, D_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="🎉 Event Master", value="evm", description="evmhearing, evmpoll"))
-        if has_any_role(author, [CURATOR_SYS_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            options.append(discord.SelectOption(label="⚙️ Куратор системных", value="cs", description="Казна, лидеры, контракты"))
-        if has_any_role(author, [CURATOR_USER_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
-            options.append(discord.SelectOption(label="🎭 Куратор пользовательских", value="cu", description="Лидеры, замы, войны"))
-        if has_any_role(author, [CURATOR_ADMIN_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+        if has_any_role(author, [CURATOR_SYS_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
+            options.append(discord.SelectOption(label="⚙️ Куратор системных", value="cs", description="Казна, лидеры, контракты, точки"))
+        if has_any_role(author, [CURATOR_USER_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
+            options.append(discord.SelectOption(label="🎭 Куратор пользовательских", value="cu", description="Лидеры, замы, войны, фракции"))
+        if has_any_role(author, [CURATOR_ADMIN_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
             options.append(discord.SelectOption(label="🧑‍⚖️ Куратор админов", value="ca", description="Админы, варны, статистика"))
         if has_any_role(author, [ROLE_BRC]):
             options.append(discord.SelectOption(label="🐆 Снежные Барсы", value="brc", description="Контракты, казна, события"))
         if has_any_role(author, [ROLE_AS]):
-            options.append(discord.SelectOption(label="🗡️ Ас-Сайф", value="as", description="Казна, события"))
+            options.append(discord.SelectOption(label="🗡️ Ас-Сайф", value="as", description="Казна, события, наркотики"))
         if has_any_role(author, [ROLE_KANG]):
             options.append(discord.SelectOption(label="🔥 KANG", value="kang", description="Казна, события"))
         if has_any_role(author, [USER_FACTION_ROLE_ID]):
@@ -851,92 +846,114 @@ class PanelSelect(discord.ui.Select):
             "user": (
                 "👤 **Пользователь**\n\n"
                 "**💰 Экономика:**\n"
-                "`!balance` — показать баланс\n"
-                "`!pay @user 100 Причина` — перевод\n"
-                "`!daily` — бонус +10$ раз в 24ч\n"
-                "`!rich` — топ-10 по балансу\n\n"
+                "`!balance` · `!pay @user 100 Причина` · `!daily` · `!rich`\n\n"
                 "**ℹ️ Инфо:**\n"
-                "`!profile [@user]` — карточка игрока\n"
-                "`!serverinfo` — инфо о сервере\n"
-                "`!ping` — пинг\n\n"
+                "`!profile [@user]` · `!serverinfo` · `!ping`\n\n"
                 "**🎮 Игры:**\n"
-                "`!blackjack 50` — блэкджек\n"
+                "`!blackjack 50` — блэкджек (кнопки: Ещё / Стоп)\n\n"
                 "**🎫 Тикеты:**\n"
-                "`!tickethelp` — инструкция\n"
-                "`!rate_ticket` — оценка админа\n\n"
-                "**📻 Рации:** `!r200panel` — создать панель раций (закрепи)\n"
+                "`!tickethelp` · `!rate_ticket` · `!forms`\n\n"
+                "**📻 Рации:**\n"
+                "`!r200panel` — панель раций (200/190 Гц, от себя / анонимно)\n\n"
+                "**💊 Наркотики:**\n"
+                "`!invdrugs` — инвентарь\n"
+                "`!usedrug <наркотик> <граммы>` — использовать\n"
+                "`!selldrug @user <наркотик> <граммы> <цена>` — продать\n\n"
+                "**🏴 Кланы:**\n"
+                "`!leave_faction` — покинуть фракцию\n\n"
                 f"**🎙️ Войс:** зайди в <#{VOICE_TRIGGER_ID}>"
             ),
             "admin": (
                 "🛡️ **Администратор**\n\n"
-                "**⚠️ Варны админам/лидерам:** `!awarn` (панель) · `!awarns` · `!ahistory @user`\n"
-                "**🔇 Модерация:** `!mute @user 10m`, `!unmute`, `!clear 20`\n"
-                "**👔 Смена:** `!duty start`, `!duty end`, `!dutylist`\n"
-                "**🎫 Тикеты:** `!ticketmanager`, `!ticketstats`, `!closeticket`, `!deleteticket`, `!ticketnotes`, `!checkticket`, `!acceptticket`, `!deacceptticket`\n\n"
-                "**💀 RPK:** `!rpk @user Причина` — Whitelist снять, ник → RPK, баланс → 100$\n"
+                "**⚠️ Варны игрокам:**\n"
+                "`!warn` — панель выдачи\n"
+                "`!remwarn @user` · `!warns` · `!history @user`\n\n"
+                "**🔇 Модерация:**\n"
+                "`!mute @user 10m` · `!unmute @user` · `!clear 20`\n\n"
+                "**👔 Смена:**\n"
+                "`!duty start` · `!duty end` · `!dutylist`\n\n"
+                "**💀 RPK:**\n"
+                "`!rpk @user Причина` — Whitelist снять, ник → RPK, баланс → 100$\n\n"
+                "**🎫 Тикеты:**\n"
+                "`!ticketmanager` · `!ticketstats` · `!closeticket` · `!deleteticket` · `!ticketnotes` · `!checkticket` · `!acceptticket @user` · `!deacceptticket` · `!checkticketconfig`\n\n"
                 "**Кнопки в тикете:** ✅ Взять · 🔒 Закрыть · 🔓 Открыть · 🗑️ Удалить · 📝 Заметка · ↪️ Передать · 🚨 Эскалация"
             ),
             "project": (
-                "👑 **Проект / S-Member**\n\n"
-                "**📋 Списки:** `!ocurslist`, `!oadminlist`, `!curlist`\n"
-                "**⚙️ Доступы:** `!oaddcs/!oremcs`, `!oaddcu/!oremcu`, `!oaddca/!oremca`, `!oaddsm/!oremsm`, `!oevmgive/!oevmrem`\n"
-                "**💎 S-Member:** `!smgive @user 500 Причина`, `!smtake @user 500 Причина`, `!wipe confirm`\n"
-                "**📨 Рассылка:** `!dmwhitelist Текст`, `!dmnowhitelist Текст`\n"
-                "**📢 Спам-ЛС:** `!spamls`"
+                "👑 **Проект / S-Member / D-Member**\n\n"
+                "**📋 Списки:** `!ocurslist` · `!oadminlist` · `!curlist`\n"
+                "**⚙️ Доступы:** `!oaddcs/!oremcs` · `!oaddcu/!oremcu` · `!oaddca/!oremca` · `!oaddsm/!oremsm` · `!oevmgive/!oevmrem`\n"
+                "**💎 S-Member:** `!smgive @user 500` · `!smtake @user 500` · `!wipe confirm`\n"
+                "**📨 Рассылка:** `!dmwhitelist Текст` · `!dmnowhitelist Текст` · `!spamls`\n"
                 "**👑 КП:** `!kp` (панель) · `!kpwipe` · `!kpsay` · `!kpmember` · `!kpserverinfo` · `!kpsnoop` · `!kpclear` · `!kpshutdown`\n"
+                "**🛡️ Руководство:** `!aduty` (панель) · `!task` · `!tasklist` · `!taskdone <id>` · `!resetstats`"
             ),
-            "smember": "💎 **S-Member**\n\n`!smgive @user 500 Причина`\n`!smtake @user 500 Причина`\n`!wipe confirm`\n`!dmwhitelist Текст` / `!dmnowhitelist Текст`\nВсе `!o…` доступны",
-            "evm": "🎉 **Event Master**\n\n`!evmhearing Текст` — слухи по рации\n`!evmpoll Вопрос | Вар1 | Вар2` — опрос",
+            "smember": (
+                "💎 **S-Member**\n\n"
+                "`!smgive @user 500 Причина`\n"
+                "`!smtake @user 500 Причина`\n"
+                "`!wipe confirm`\n"
+                "`!dmwhitelist Текст` / `!dmnowhitelist Текст`\n"
+                "`!spamls`\n"
+                "`!aduty` · `!task` · `!resetstats`\n"
+                "Все `!o…` доступны"
+            ),
+            "evm": (
+                "🎉 **Event Master**\n\n"
+                "`!evmhearing Текст` — слухи по рации\n"
+                "`!evmpoll Вопрос | Вар1 | Вар2` — опрос"
+            ),
             "cs": (
                 "⚙️ **Куратор системных**\n\n"
-                "**💰 Казна:** `!csaddmoney_brc/as/kang 1000`\n"
-                "**👑 Лидеры:** `!csleaders`, `!csgiveleader_brc/as/kang @user`, `!csgivedeputy_brc/as/kang @user`, `!csremoveleader @user`\n"
-                "**📄 Контракты:** `!addcontract_brc Название 500`, `!cscontractplus_brc 1`\n"
-                "**⚔️ Войны:** `!cswars`, `!cswar @l1 @l2`, `!csoffwar @l1 @l2`\n"
-                "**🎯 Точки:** `!capture @лидер Точка`, `!capturenull @лидер Точка` — захват/освобождение точек (+1000$/день)\n"
+                "**💰 Казна:** `!csaddmoney_brc 1000` · `!csaddmoney_as 1000` · `!csaddmoney_kang 1000`\n"
+                "**👑 Лидеры:** `!csleaders` · `!csgiveleader_brc/as/kang @user` · `!csgivedeputy_brc/as/kang @user` · `!csremoveleader @user`\n"
+                "**📄 Контракты:** `!addcontract_brc Название 500` · `!cscontractplus_brc 1`\n"
+                "**⚔️ Войны:** `!cswars` · `!cswar @l1 @l2` · `!csoffwar @l1 @l2`\n"
+                "**🎯 Точки:** `!capture` (панель) · `!capturenull Точка` · `!points`\n"
+                "**💊 Склад Ас-Сайф:** `!csgiveing_as <ингредиент> <граммы>`\n"
                 "**📊 Стата:** `!factionstats`"
             ),
             "cu": (
                 "🎭 **Куратор пользовательских**\n\n"
-                "`!cugiveleader @user` — выдать лидера\n"
-                "`!curemovefaction` — удалить пользовательскую фракцию (панель)\n"
+                "`!cugiveleader @user` — выдать лидера + создать фракцию\n"
                 "`!cugivezleader @user` — выдать зама\n"
-                "`!curemoveleader @user` — снять ВСЕ роли фракции\n"
+                "`!curemoveleader @user` — снять все роли фракции\n"
                 "`!curemoveleader-z @user` — снять зама\n"
-                "`!cuwars`, `!cuwar @l1 @l2 Территория`, `!cuoffwar @l1 @l2`\n"
+                "`!curemovefaction` — панель удаления фракции\n"
+                "`!cuwars` · `!cuwar @l1 @l2 Территория` · `!cuoffwar @l1 @l2`\n"
+                "`!fwarn` (панель) · `!fwarns` · `!fremovewarn <id>` — варны фракциям (0/5)\n"
                 "`!factionstats`"
             ),
             "ca": (
                 "🧑‍⚖️ **Куратор админов**\n\n"
-                "`!caaddadmin @user`, `!caremadmin @user`, `!calistadmin`\n"
-                "**⚠️ Варны (0/5):** `!awarn` (панель) · `!awarns` · `!ahistory @user` · `!aremovewarn @user`\n"
-                "`!admincheck @user` — досье\n"
-                "`!adminstats` — топ по оценкам\n"
-                "`!admin_of_the_week` — админ недели\n"
-                "`!adminreports`, `!closereport <id>`"
-                "**👑 Руководство:** `!aduty` (панель) · `!task` · `!tasklist` · `!taskdone <id>`\n"
-                "**🧹 Сброс:** `!resetstats` / `!resetstats @user`\n"
+                "**👑 Админы:** `!caaddadmin @user` · `!caremadmin @user` · `!calistadmin`\n"
+                "**⚠️ Варны админам (0/5):** `!awarn` (панель) · `!awarns` · `!ahistory @user` · `!aremovewarn @user`\n"
+                "**⚠️ Варны лидерам (0/5):** `!lwarn` (панель) · `!lwarns` · `!lhistory @user` · `!lremovewarn @user`\n"
+                "**📊 Досье:** `!admincheck @user` · `!adminstats` · `!admin_of_the_week`\n"
+                "**🚨 Жалобы:** `!adminreports` · `!closereport <id>`\n"
+                "**📝 Отработки:** `!task` · `!tasklist` · `!taskdone <id>`\n"
+                "**🧹 Сброс:** `!resetstats` / `!resetstats @user`"
             ),
             "brc": (
                 "🐆 **Снежные Барсы**\n\n"
-                "**💼 Всем:** `!balance_brc`, `!pay_brc 100`, `!contracts_brc`, `!acceptcontract_brc 1`, `!mp_brc`, `!mpjoin <id>`, `!mplist <id>`\n"
-                "**👑 Лидер/зам:** `!take_brc 100`, `!invite_brc @user`, `!kick_brc @user`, `!mpcreate_brc Название`, `!mpend_brc`"
+                "**💼 Всем:** `!balance_brc` · `!pay_brc 100` · `!contracts_brc` · `!acceptcontract_brc 1` · `!mp_brc` · `!mpjoin <id>` · `!mplist <id>`\n"
+                "**👑 Лидер/зам:** `!take_brc 100` · `!invite_brc @user` · `!kick_brc @user` · `!mpcreate_brc Название` · `!mpend_brc`"
             ),
             "as": (
                 "🗡️ **Ас-Сайф**\n\n"
-                "**💼 Всем:** `!balance_as`, `!pay_as 100`, `!mp_as`, `!mpjoin <id>`, `!mplist <id>`\n"
-                "**👑 Лидер/зам:** `!take_as 100`, `!invite_as @user`, `!kick_as @user`, `!mpcreate_as Название`, `!mpend_as`"
+                "**💼 Всем:** `!balance_as` · `!pay_as 100` · `!mp_as` · `!mpjoin <id>` · `!mplist <id>`\n"
+                "**💊 Наркотики:** `!wh_as` (склад) · `!invdrugs` (инвентарь) · `!usedrug <наркотик> <граммы>` · `!selldrug @user <наркотик> <граммы> <цена>`\n"
+                "**👑 Лидер/зам:** `!take_as 100` · `!invite_as @user` · `!kick_as @user` · `!mpcreate_as Название` · `!mpend_as` · `!createdrug <наркотик> [граммы]`"
             ),
             "kang": (
                 "🔥 **KANG**\n\n"
-                "**💼 Всем:** `!balance_kang`, `!pay_kang 100`, `!mp_kang`, `!mpjoin <id>`, `!mplist <id>`\n"
-                "**👑 Лидер/зам:** `!take_kang 100`, `!invite_kang @user`, `!kick_kang @user`, `!mpcreate_kang Название`, `!mpend_kang`"
+                "**💼 Всем:** `!balance_kang` · `!pay_kang 100` · `!mp_kang` · `!mpjoin <id>` · `!mplist <id>`\n"
+                "**👑 Лидер/зам:** `!take_kang 100` · `!invite_kang @user` · `!kick_kang @user` · `!mpcreate_kang Название` · `!mpend_kang`"
             ),
             "user_f": (
-                "🏴 **Польз. фракция**\n\n"
-                "**💼 Всем:** `!balance_user`, `!pay_user 100`, `!faction_info`, `!roster`, `!mp_user`, `!mpjoin <id>`, `!mplist <id>`\n"
-                "**👑 Лидер/зам:** `!take_user 100`, `!invite_user @user`, `!kick_user @user`, `!mpcreate_user Название`, `!mpend_user`\n"
-                "**⭐ Лидер:** `!faction_setname Название`, `!faction_setdesc Описание`\n"
+                "🏴 **Пользовательская фракция**\n\n"
+                "**💼 Всем:** `!balance_user` · `!pay_user 100` · `!faction_info` · `!roster` · `!mp_user` · `!mpjoin <id>` · `!mplist <id>`\n"
+                "**👑 Лидер/зам:** `!take_user 100` · `!invite_user @user` · `!kick_user @user` · `!mpcreate_user Название` · `!mpend_user`\n"
+                "**⭐ Лидер:** `!faction_setname Название` · `!faction_setdesc Описание`\n"
                 "**🚪 Выйти:** `!leave_faction`"
             ),
         }
@@ -1201,10 +1218,11 @@ _RADIO_COOLDOWN_SEND = {}    # user_id -> timestamp последней отпр�
 RADIO_SEND_COOLDOWN = 10     # сек между отправками
 
 class RadioModal(discord.ui.Modal):
-    def __init__(self, freq: str, channel_id: int, title: str):
+    def __init__(self, freq: str, channel_id: int, title: str, anonymous: bool = False):
         super().__init__(title=title)
         self.freq = freq
         self.channel_id = channel_id
+        self.anonymous = anonymous
         self.msg_input = discord.ui.TextInput(label="Сообщение", style=discord.TextStyle.paragraph, max_length=500, required=True)
         self.img_input = discord.ui.TextInput(label="Ссылка на изображение (необязательно)", style=discord.TextStyle.short, max_length=500, required=False)
         self.add_item(self.msg_input)
@@ -1215,27 +1233,27 @@ class RadioModal(discord.ui.Modal):
         last = _RADIO_COOLDOWN_SEND.get(interaction.user.id, 0)
         if now - last < RADIO_SEND_COOLDOWN:
             wait = RADIO_SEND_COOLDOWN - (now - last)
-            return await interaction.response.send_message(f"⏳ Подождите **{wait:.1f}с** перед следующей отправкой.", ephemeral=True)
+            return await interaction.response.send_message(f"⏳ Подождите **{wait:.1f}с**.", ephemeral=True)
         _RADIO_COOLDOWN_SEND[interaction.user.id] = now
 
         ch = interaction.client.get_channel(self.channel_id)
         if not ch:
             return await interaction.response.send_message("❌ Канал рации не найден.", ephemeral=True)
         text = f"***Частота {self.freq}Гц*** *- {self.msg_input.value}*"
+        if not self.anonymous:
+            text = f"*От {interaction.user.mention}*\n" + text
         emb = discord.Embed(description=text, color=discord.Color.gold())
         if self.img_input.value:
             emb.set_image(url=self.img_input.value)
         try:
             await ch.send(embed=emb)
-            await interaction.response.send_message(f"📻 Отправлено на частоте {self.freq} Гц.", ephemeral=True)
-            await bot_log(f"Рация {self.freq}Гц: {interaction.user.mention} → {ch.mention}")
-            audit("radio", interaction.user.id, self.channel_id, f"{self.freq}Гц: {self.msg_input.value[:50]}")
+            await interaction.response.send_message(f"📻 Отправлено на {self.freq} Гц.", ephemeral=True)
+            await bot_log(f"Рация {self.freq}Гц: {interaction.user.mention} → {ch.mention}" + (" (анон)" if self.anonymous else ""))
         except Exception as e:
-            await interaction.response.send_message(f"❌ Ошибка отправки: {e}", ephemeral=True)
+            await interaction.response.send_message(f"❌ Ошибка: {e}", ephemeral=True)
 
 
 class RadioPanelView(discord.ui.View):
-    """Статичная панель — кнопки для 200Гц и 190Гц. timeout=None, чтобы жила после перезапуска."""
     def __init__(self):
         super().__init__(timeout=None)
 
@@ -1244,43 +1262,41 @@ class RadioPanelView(discord.ui.View):
         last = _RADIO_COOLDOWN_SEND.get(interaction.user.id, 0)
         if now - last < RADIO_SEND_COOLDOWN:
             wait = RADIO_SEND_COOLDOWN - (now - last)
-            await interaction.response.send_message(
-                f"⏳ Подождите **{wait:.1f}с** перед следующей отправкой.", ephemeral=True
-            )
+            await interaction.response.send_message(f"⏳ Подождите **{wait:.1f}с**.", ephemeral=True)
             return False
         return True
 
-    @discord.ui.button(label="📻 200 Гц (Whitelist)", style=discord.ButtonStyle.primary, custom_id="radio_200")
-    async def radio_200(self, interaction, button):
-        if not has_any_role(interaction.user, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+    @discord.ui.button(label="📻 200 Гц (от себя)", style=discord.ButtonStyle.primary, custom_id="radio_200_self")
+    async def radio_200_self(self, interaction, button):
+        if not has_any_role(interaction.user, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
             return await interaction.response.send_message("❌ Нужна роль Whitelist.", ephemeral=True)
         if not await self._check_cooldown(interaction):
             return
-        await interaction.response.send_modal(RadioModal("200", R200_CHANNEL_ID, "Рация 200Гц"))
+        await interaction.response.send_modal(RadioModal("200", R200_CHANNEL_ID, "Рация 200Гц (от себя)", anonymous=False))
 
-    @discord.ui.button(label="📻 190 Гц (KANG)", style=discord.ButtonStyle.danger, custom_id="radio_190")
-    async def radio_190(self, interaction, button):
-        if not has_any_role(interaction.user, [ROLE_KANG, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID]):
+    @discord.ui.button(label="📻 200 Гц (анонимно)", style=discord.ButtonStyle.secondary, custom_id="radio_200_anon")
+    async def radio_200_anon(self, interaction, button):
+        if not has_any_role(interaction.user, [WHITELIST_ROLE_ID, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нужна роль Whitelist.", ephemeral=True)
+        if not await self._check_cooldown(interaction):
+            return
+        await interaction.response.send_modal(RadioModal("200", R200_CHANNEL_ID, "Рация 200Гц (анонимно)", anonymous=True))
+
+    @discord.ui.button(label="📻 190 Гц (от себя)", style=discord.ButtonStyle.danger, custom_id="radio_190_self")
+    async def radio_190_self(self, interaction, button):
+        if not has_any_role(interaction.user, [ROLE_KANG, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
             return await interaction.response.send_message("❌ Нужна роль KANG.", ephemeral=True)
         if not await self._check_cooldown(interaction):
             return
-        await interaction.response.send_modal(RadioModal("190", R190_CHANNEL_ID, "Рация 190Гц"))
+        await interaction.response.send_modal(RadioModal("190", R190_CHANNEL_ID, "Рация 190Гц (от себя)", anonymous=False))
 
-
-@bot.command(name='r200panel')
-@admin_check()
-async def r200panel_cmd(ctx):
-    """Создаёт статичную панель раций (для закрепа в канале)."""
-    emb = discord.Embed(
-        title="📻 Рации GoneX RP",
-        description=(
-            "Нажмите на кнопку ниже, чтобы отправить сообщение на нужной частоте.\n\n"
-            "• **200 Гц** — доступ: Whitelist\n"
-            "• **190 Гц** — доступ: KANG"
-        ),
-        color=discord.Color.gold(),
-    )
-    await ctx.send(embed=emb, view=RadioPanelView())
+    @discord.ui.button(label="📻 190 Гц (анонимно)", style=discord.ButtonStyle.dark, custom_id="radio_190_anon")
+    async def radio_190_anon(self, interaction, button):
+        if not has_any_role(interaction.user, [ROLE_KANG, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
+            return await interaction.response.send_message("❌ Нужна роль KANG.", ephemeral=True)
+        if not await self._check_cooldown(interaction):
+            return
+        await interaction.response.send_modal(RadioModal("190", R190_CHANNEL_ID, "Рация 190Гц (анонимно)", anonymous=True))
 
 # ============================================================
 # АДМИН
@@ -1345,27 +1361,101 @@ async def dutylist_cmd(ctx):
         lines.append(f"🟢 {m.mention if m else aid} — с {st[11:16]}")
     await ctx.send("**На смене:**\n" + "\n".join(lines))
 
+# ============================================================
+# ВАРНЫ ИГРОКАМ — панель (лимит 3 / 5 для VIP)
+# ============================================================
+class PlayerWarnModal(discord.ui.Modal, title="Выдать варн игроку"):
+    def __init__(self, target: discord.Member):
+        super().__init__()
+        self.target = target
+        self.reason_input = discord.ui.TextInput(
+            label="Причина",
+            style=discord.TextStyle.paragraph,
+            max_length=500,
+            required=True,
+        )
+        self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction):
+        target = self.target
+        max_w = 5 if discord.utils.get(target.roles, id=VIP_ROLE_ID) else 3
+
+        conn = db(); c = conn.cursor()
+        c.execute(
+            "INSERT INTO warns (user_id, mod_id, reason, created_at) VALUES (?, ?, ?, ?)",
+            (target.id, interaction.user.id, self.reason_input.value, datetime.utcnow().isoformat()),
+        )
+        conn.commit()
+        c.execute("SELECT COUNT(*) FROM warns WHERE user_id = ? AND active = 1", (target.id,))
+        cnt = c.fetchone()[0]
+        conn.close()
+
+        # --- эмбед в лог-канал ---
+        ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
+        if ch:
+            emb = discord.Embed(
+                title="⚠️ Варн игроку",
+                color=discord.Color.orange(),
+            )
+            emb.set_thumbnail(url=target.display_avatar.url)
+            emb.add_field(name="Кому", value=target.mention, inline=True)
+            emb.add_field(name="Кто", value=interaction.user.mention, inline=True)
+            emb.add_field(name="Счёт", value=f"**{cnt}/{max_w}**", inline=True)
+            emb.add_field(name="Причина", value=self.reason_input.value, inline=False)
+            emb.set_footer(text=f"ID: {target.id}")
+            await ch.send(embed=emb)
+
+        # --- лимит ---
+        if cnt >= max_w:
+            rr = [r for r in target.roles if r.name != "@everyone" and not r.managed]
+            if rr:
+                try:
+                    await target.remove_roles(*rr, reason=f"{max_w} варнов")
+                except: pass
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="🚫 Лимит достигнут",
+                    description=f"{target.mention} — **{cnt}/{max_w}**.\nВсе роли сняты.",
+                    color=discord.Color.red(),
+                ),
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                embed=discord.Embed(
+                    title="⚠️ Варн выдан",
+                    description=f"{target.mention} — **{cnt}/{max_w}**.",
+                    color=discord.Color.orange(),
+                ),
+                ephemeral=True,
+            )
+        await bot_log(f"warn: {interaction.user.mention} → {target.mention} | {self.reason_input.value[:50]}")
+        audit("warn", interaction.user.id, target.id, self.reason_input.value)
+
+
+class PlayerWarnUserSelect(discord.ui.UserSelect):
+    def __init__(self):
+        super().__init__(placeholder="Кому выдать варн?")
+    async def callback(self, interaction):
+        await interaction.response.send_modal(PlayerWarnModal(self.values[0]))
+
+
+class PlayerWarnView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=60)
+        self.add_item(PlayerWarnUserSelect())
+
+
 @bot.command(name='warn')
 @admin_check()
-async def warn_user(ctx, member: discord.Member, *, reason: str):
-    max_w = 5 if discord.utils.get(member.roles, id=VIP_ROLE_ID) else 3
-    conn = db(); c = conn.cursor()
-    c.execute("INSERT INTO warns (user_id, mod_id, reason, created_at) VALUES (?, ?, ?, ?)",
-              (member.id, ctx.author.id, reason, datetime.utcnow().isoformat()))
-    conn.commit()
-    c.execute("SELECT COUNT(*) FROM warns WHERE user_id = ? AND active = 1", (member.id,))
-    cnt = c.fetchone()[0]; conn.close()
-    ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
-    if ch: await ch.send(f"Админ {ctx.author.mention} выдал варн {member.mention}\n\"{reason}\"\n{cnt}/{max_w}")
-    if cnt >= max_w:
-        rr = [r for r in member.roles if r.name != "@everyone" and not r.managed]
-        if rr:
-            try: await member.remove_roles(*rr, reason=f"{max_w} варнов")
-            except: pass
-        await ctx.send(f"🚫 {member.mention} — {cnt}/{max_w}, лишён ролей.")
-    else:
-        await ctx.send(f"✅ {member.mention} — варн ({cnt}/{max_w}). {reason}")
-    audit("warn", ctx.author.id, member.id, reason)
+async def warn_panel_cmd(ctx):
+    """Панель выдачи варна игроку."""
+    emb = discord.Embed(
+        title="⚠️ Выдача варна",
+        description="Выберите игрока из списка ниже.",
+        color=discord.Color.orange(),
+    )
+    await ctx.send(embed=emb, view=PlayerWarnView())
 
 @bot.command(name='remwarn')
 @admin_check()
@@ -2106,6 +2196,247 @@ async def points_cmd(ctx):
     await ctx.send(embed=emb)
 
 # ============================================================
+# НАРКОТИКИ — СКЛАД АС-САЙФ
+# ============================================================
+def get_warehouse_item(item: str) -> int:
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT amount FROM as_warehouse WHERE item = ?", (item,))
+    row = c.fetchone(); conn.close()
+    return row[0] if row else 0
+
+def add_warehouse_item(item: str, amount: int):
+    conn = db(); c = conn.cursor()
+    c.execute("INSERT OR IGNORE INTO as_warehouse (item, amount) VALUES (?, 0)", (item,))
+    c.execute("UPDATE as_warehouse SET amount = amount + ? WHERE item = ?", (amount, item))
+    conn.commit(); conn.close()
+
+def remove_warehouse_item(item: str, amount: int) -> bool:
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT amount FROM as_warehouse WHERE item = ?", (item,))
+    row = c.fetchone()
+    if not row or row[0] < amount:
+        conn.close(); return False
+    c.execute("UPDATE as_warehouse SET amount = amount - ? WHERE item = ?", (amount, item))
+    conn.commit(); conn.close(); return True
+
+def get_user_drugs(user_id: int) -> dict:
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT drug, grams FROM user_drugs WHERE user_id = ? AND grams > 0", (user_id,))
+    rows = c.fetchall(); conn.close()
+    return {drug: grams for drug, grams in rows}
+
+def add_user_drug(user_id: int, drug: str, grams: int):
+    conn = db(); c = conn.cursor()
+    c.execute("INSERT OR IGNORE INTO user_drugs (user_id, drug, grams) VALUES (?, ?, 0)", (user_id, drug))
+    c.execute("UPDATE user_drugs SET grams = grams + ? WHERE user_id = ? AND drug = ?", (grams, user_id, drug))
+    conn.commit(); conn.close()
+
+def remove_user_drug(user_id: int, drug: str, grams: int) -> bool:
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT grams FROM user_drugs WHERE user_id = ? AND drug = ?", (user_id, drug))
+    row = c.fetchone()
+    if not row or row[0] < grams:
+        conn.close(); return False
+    c.execute("UPDATE user_drugs SET grams = grams - ? WHERE user_id = ? AND drug = ?", (grams, user_id, drug))
+    conn.commit(); conn.close(); return True
+
+def get_active_drug(user_id: int) -> list:
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT id, drug, ends_at FROM active_drugs WHERE user_id = ? AND active = 1", (user_id,))
+    rows = c.fetchall(); conn.close()
+    return rows
+
+# --- Команда склада ---
+@bot.command(name='wh_as')
+async def wh_as_cmd(ctx):
+    if not has_any_role(ctx.author, [ROLE_AS, PROJECT_ROLE_ID, S_MEMBER_ROLE_ID, D_MEMBER_ROLE_ID]):
+        return await ctx.send("❌ Только для Ас-Сайф.")
+    emb = discord.Embed(title="📦 Склад фракции Ас-Сайф", color=discord.Color.dark_green())
+    ing_lines = []
+    for key, data in INGREDIENTS.items():
+        amt = get_warehouse_item(key)
+        if amt > 0:
+            ing_lines.append(f"{data['emoji']} {data['name']}: **{amt}г**")
+    emb.add_field(name="Ингредиенты", value="\n".join(ing_lines) or "—", inline=False)
+
+    drug_lines = []
+    for key, data in DRUGS.items():
+        amt = get_warehouse_item(f"drug_{key}")
+        if amt > 0:
+            drug_lines.append(f"{data['emoji']} {data['name']}: **{amt}г**")
+    emb.add_field(name="Готовая продукция", value="\n".join(drug_lines) or "—", inline=False)
+
+    if not ing_lines and not drug_lines:
+        emb.description = "Склад пуст. Куратор системных может выдать ингредиенты: `!csgiveing_as`"
+    await ctx.send(embed=emb)
+
+# --- Выдача ингредиентов куратором ---
+@bot.command(name='csgiveing_as')
+@curator_sys_check()
+async def csgiveing_as_cmd(ctx, ingredient: str, amount: int):
+    ingredient = ingredient.lower()
+    if ingredient not in INGREDIENTS:
+        return await ctx.send(f"❌ Неизвестный ингредиент. Доступные: {', '.join(INGREDIENTS.keys())}")
+    if amount <= 0:
+        return await ctx.send("❌ Сумма > 0.")
+    add_warehouse_item(ingredient, amount)
+    await ctx.send(f"✅ {INGREDIENTS[ingredient]['emoji']} {INGREDIENTS[ingredient]['name']} — **+{amount}г** на склад Ас-Сайф.")
+    await bot_log(f"csgiveing_as: {ctx.author.mention} → {ingredient} +{amount}г")
+    audit("csgiveing_as", ctx.author.id, details=f"{ingredient} +{amount}г")
+
+# --- Крафт наркотиков ---
+@bot.command(name='createdrug')
+async def createdrug_cmd(ctx, drug: str, grams: int = DRUG_BATCH_GRAMS):
+    if not is_as_leader_or_deputy(ctx.author):
+        return await ctx.send("❌ Только лидер или зам Ас-Сайф.")
+    drug = drug.lower()
+    if drug not in DRUGS:
+        return await ctx.send(f"❌ Неизвестный наркотик. Доступные: {', '.join(DRUGS.keys())}")
+    if grams <= 0 or grams % DRUG_BATCH_GRAMS != 0:
+        return await ctx.send(f"❌ Количество должно быть кратно {DRUG_BATCH_GRAMS}г.")
+
+    batches = grams // DRUG_BATCH_GRAMS
+    recipe = DRUG_RECIPES[drug]
+    # проверка ингредиентов
+    for ing, amt in recipe.items():
+        need = amt * batches
+        have = get_warehouse_item(ing)
+        if have < need:
+            return await ctx.send(f"❌ Не хватает **{INGREDIENTS[ing]['name']}**: нужно {need}г, есть {have}г.")
+
+    # списываем ингредиенты
+    for ing, amt in recipe.items():
+        remove_warehouse_item(ing, amt * batches)
+    add_warehouse_item(f"drug_{drug}", grams)
+
+    emb = discord.Embed(
+        title="🧪 Крафт успешен",
+        description=f"Создано: {DRUGS[drug]['emoji']} **{DRUGS[drug]['name']}** — **{grams}г**",
+        color=discord.Color.green(),
+    )
+    await ctx.send(embed=emb)
+    await bot_log(f"createdrug: {ctx.author.mention} → {drug} {grams}г")
+    audit("createdrug", ctx.author.id, details=f"{drug} {grams}г")
+
+# --- Использование наркотика ---
+@bot.command(name='usedrug')
+@user_command_channel_only()
+async def usedrug_cmd(ctx, drug: str, grams: int = 1):
+    drug = drug.lower()
+    if drug not in DRUGS:
+        return await ctx.send(f"❌ Неизвестный наркотик. Доступные: {', '.join(DRUGS.keys())}")
+    if grams <= 0:
+        return await ctx.send("❌ Граммы > 0.")
+    if not remove_user_drug(ctx.author.id, drug, grams):
+        return await ctx.send(f"❌ У вас нет {DRUGS[drug]['name']} в таком количестве.")
+
+    # активируем эффект
+    minutes = DRUGS[drug]["minutes"]
+    ends_at = (datetime.utcnow() + timedelta(minutes=minutes)).isoformat()
+    conn = db(); c = conn.cursor()
+    c.execute("INSERT INTO active_drugs (user_id, drug, started_at, ends_at, active) VALUES (?, ?, ?, ?, 1)",
+              (ctx.author.id, drug, datetime.utcnow().isoformat(), ends_at))
+    conn.commit(); conn.close()
+
+    emb = discord.Embed(
+        title="💊 Наркотик использован",
+        description=f"{ctx.author.mention} употребил **{DRUGS[drug]['name']}** ({grams}г).\n"
+                    f"Действие: **{minutes} минут**.\n"
+                    f"Правила отключены до: `{ends_at[:19].replace('T', ' ')}`",
+        color=discord.Color.purple(),
+    )
+    await ctx.send(embed=emb)
+    await bot_log(f"usedrug: {ctx.author.mention} → {drug} {grams}г | до {ends_at[:19]}")
+    audit("usedrug", ctx.author.id, details=f"{drug} {grams}г")
+
+# --- Продажа наркотиков ---
+@bot.command(name='selldrug')
+@user_command_channel_only()
+async def selldrug_cmd(ctx, target: discord.Member, drug: str, grams: int, price: int):
+    drug = drug.lower()
+    if drug not in DRUGS:
+        return await ctx.send(f"❌ Неизвестный наркотик.")
+    if grams <= 0 or price <= 0:
+        return await ctx.send("❌ Граммы и цена > 0.")
+    if target.id == ctx.author.id:
+        return await ctx.send("❌ Нельзя продать самому себе.")
+    if not remove_user_drug(ctx.author.id, drug, grams):
+        return await ctx.send(f"❌ У вас нет {DRUGS[drug]['name']} в таком количестве.")
+    if get_balance(target.id) < price:
+        # возвращаем наркотик
+        add_user_drug(ctx.author.id, drug, grams)
+        return await ctx.send("❌ У покупателя недостаточно денег.")
+    update_balance(target.id, -price)
+    update_balance(ctx.author.id, price)
+    add_user_drug(target.id, drug, grams)
+    await ctx.send(f"✅ {ctx.author.mention} продал {DRUGS[drug]['emoji']} **{DRUGS[drug]['name']}** ({grams}г) → {target.mention} за **{price}$**.")
+    await bot_log(f"selldrug: {ctx.author.mention} → {target.mention} | {drug} {grams}г за {price}$")
+    audit("selldrug", ctx.author.id, target.id, f"{drug} {grams}г / {price}$")
+
+# --- Инвентарь наркотиков ---
+@bot.command(name='invdrugs')
+@user_command_channel_only()
+async def invdrugs_cmd(ctx, member: discord.Member = None):
+    member = member or ctx.author
+    drugs = get_user_drugs(member.id)
+    emb = discord.Embed(title=f"💊 Инвентарь {member.display_name}", color=discord.Color.purple())
+    if not drugs:
+        emb.description = "Пусто."
+    else:
+        lines = []
+        for drug, grams in drugs.items():
+            lines.append(f"{DRUGS[drug]['emoji']} **{DRUGS[drug]['name']}** — {grams}г")
+        emb.description = "\n".join(lines)
+    # активные эффекты
+    active = get_active_drug(member.id)
+    if active:
+        act_lines = []
+        for _, drug, ends_at in active:
+            act_lines.append(f"• {DRUGS[drug]['emoji']} {DRUGS[drug]['name']} — до `{ends_at[:19].replace('T', ' ')}`")
+        emb.add_field(name="Активные эффекты", value="\n".join(act_lines), inline=False)
+    await ctx.send(embed=emb)
+
+# --- Фоновый цикл окончания действия наркотиков ---
+async def drug_effect_loop():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        try:
+            conn = db(); c = conn.cursor()
+            c.execute("SELECT id, user_id, drug, ends_at FROM active_drugs WHERE active = 1")
+            rows = c.fetchall()
+            now = datetime.utcnow()
+            for aid, uid, drug, ends_at in rows:
+                try:
+                    end_dt = datetime.fromisoformat(ends_at)
+                except:
+                    continue
+                if now >= end_dt:
+                    c.execute("UPDATE active_drugs SET active = 0 WHERE id = ?", (aid,))
+                    # уведомление в чат-команд
+                    ch = bot.get_channel(COMMANDS_CHANNEL_ID)
+                    if ch:
+                        emb = discord.Embed(
+                            description=f"💊 Действие **{DRUGS[drug]['name']}** у <@{uid}> закончилось. Правила снова действуют.",
+                            color=discord.Color.greyple(),
+                        )
+                        try: await ch.send(embed=emb)
+                        except: pass
+                    # если больше нет активных — уведомление
+                    c.execute("SELECT COUNT(*) FROM active_drugs WHERE user_id = ? AND active = 1", (uid,))
+                    cnt = c.fetchone()[0]
+                    if cnt == 0 and ch:
+                        emb = discord.Embed(
+                            description=f"💊 У <@{uid}> больше нет активных наркотиков. Правила полностью восстановлены.",
+                            color=discord.Color.green(),
+                        )
+                        try: await ch.send(embed=emb)
+                        except: pass
+            conn.commit(); conn.close()
+        except Exception as e:
+            print(f"[DRUG] {e}")
+        await asyncio.sleep(30)
+
+# ============================================================
 # КУРАТОР ПОЛЬЗОВАТЕЛЬСКИХ
 # ============================================================
 @bot.command(name='cugiveleader')
@@ -2434,6 +2765,104 @@ async def ca_rem(ctx, m: discord.Member):
 async def ca_listadmin(ctx):
     a = [m.mention for m in ctx.guild.members if discord.utils.get(m.roles, id=ADMIN_ROLE_ID)]
     await ctx.send("🛡️ **Администраторы:**\n" + ("\n".join(a) if a else "Нет"))
+
+# ============================================================
+# ВАРНЫ ЛИДЕРАМ (отдельно от админов)
+# ============================================================
+MAX_LEADER_WARNS = 5
+
+class LeaderWarnModal(discord.ui.Modal, title="Выдать варн лидеру"):
+    def __init__(self, target: discord.Member):
+        super().__init__()
+        self.target = target
+        self.reason_input = discord.ui.TextInput(label="Причина", style=discord.TextStyle.paragraph, max_length=500, required=True)
+        self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction):
+        target = self.target
+        conn = db(); c = conn.cursor()
+        c.execute("INSERT INTO leader_warns (user_id, mod_id, reason, created_at) VALUES (?, ?, ?, ?)",
+                  (target.id, interaction.user.id, self.reason_input.value, datetime.utcnow().isoformat()))
+        conn.commit()
+        c.execute("SELECT COUNT(*) FROM leader_warns WHERE user_id = ? AND active = 1", (target.id,))
+        cnt = c.fetchone()[0]; conn.close()
+        ch = bot.get_channel(WARN_LOG_CHANNEL_ID)
+        if ch:
+            emb = discord.Embed(title="⚠️ Варн лидеру", description=f"**Кому:** {target.mention}\n**Кто:** {interaction.user.mention}\n**Причина:** {self.reason_input.value}\n**Счёт:** {cnt}/{MAX_LEADER_WARNS}", color=discord.Color.dark_orange())
+            await ch.send(embed=emb)
+        if cnt >= MAX_LEADER_WARNS:
+            to_remove = []
+            for rid in [LEADER_SYS_ID, LEADER_USER_ID, DEPUTY_SYS_ID, DEPUTY_USER_ID]:
+                r = interaction.guild.get_role(rid)
+                if r and discord.utils.get(target.roles, id=rid):
+                    to_remove.append(r)
+            if to_remove:
+                try: await target.remove_roles(*to_remove, reason=f"{MAX_LEADER_WARNS} варнов")
+                except: pass
+            await interaction.response.send_message(f"🚫 {target.mention} — {cnt}/{MAX_LEADER_WARNS}. Лидерские роли сняты.", ephemeral=True)
+        else:
+            await interaction.response.send_message(f"⚠️ {target.mention} — {cnt}/{MAX_LEADER_WARNS}.", ephemeral=True)
+
+
+class LeaderWarnSelect(discord.ui.UserSelect):
+    def __init__(self):
+        super().__init__(placeholder="Кому выдать варн лидеру?")
+    async def callback(self, interaction):
+        target = self.values[0]
+        if not has_any_role(target, [LEADER_SYS_ID, LEADER_USER_ID, DEPUTY_SYS_ID, DEPUTY_USER_ID]):
+            return await interaction.response.send_message("❌ Это не лидер/зам.", ephemeral=True)
+        await interaction.response.send_modal(LeaderWarnModal(target))
+
+
+class LeaderWarnView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=60)
+        self.add_item(LeaderWarnSelect())
+
+
+@bot.command(name='lwarn')
+@curator_admin_check()
+async def lwarn_cmd(ctx):
+    await ctx.send("⚠️ Выберите лидера/зама:", view=LeaderWarnView())
+
+
+@bot.command(name='lwarns')
+@curator_admin_check()
+async def lwarns_cmd(ctx):
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT user_id, COUNT(*) FROM leader_warns WHERE active = 1 GROUP BY user_id ORDER BY COUNT(*) DESC LIMIT 20")
+    rows = c.fetchall(); conn.close()
+    if not rows: return await ctx.send("✅ Варнов лидеров нет.")
+    emb = discord.Embed(title="⚠️ Варны лидеров", color=discord.Color.dark_orange())
+    for uid, cnt in rows:
+        m = ctx.guild.get_member(uid)
+        emb.add_field(name=m.display_name if m else str(uid), value=f"{cnt}/{MAX_LEADER_WARNS}", inline=True)
+    await ctx.send(embed=emb)
+
+
+@bot.command(name='lhistory')
+@curator_admin_check()
+async def lhistory_cmd(ctx, member: discord.Member):
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT mod_id, reason, active, created_at FROM leader_warns WHERE user_id = ? ORDER BY id DESC", (member.id,))
+    rows = c.fetchall(); conn.close()
+    if not rows: return await ctx.send("📜 Пусто.")
+    lines = []
+    for mod_id, reason, active, cr in rows[:20]:
+        m = ctx.guild.get_member(mod_id)
+        lines.append(f"{'🔴' if active else '🟢'} | {(cr or '')[:10]} | {m.mention if m else mod_id} | {reason}")
+    await ctx.send(embed=discord.Embed(title=f"📜 История {member.display_name}", description="\n".join(lines), color=discord.Color.orange()))
+
+
+@bot.command(name='lremovewarn')
+@curator_admin_check()
+async def lremovewarn_cmd(ctx, member: discord.Member, *, reason: str = "—"):
+    conn = db(); c = conn.cursor()
+    c.execute("SELECT id FROM leader_warns WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1", (member.id,))
+    row = c.fetchone()
+    if not row: conn.close(); return await ctx.send(f"❌ Нет варнов.")
+    c.execute("UPDATE leader_warns SET active = 0 WHERE id = ?", (row[0],)); conn.commit(); conn.close()
+    await ctx.send(f"✅ Снят варн с {member.mention}. {reason}")
 
 # ============================================================
 # !aduty — ПАНЕЛЬ РУКОВОДЯЩЕГО СОСТАВА (D-Member+)
