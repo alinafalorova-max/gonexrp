@@ -1253,6 +1253,9 @@ class RadioModal(discord.ui.Modal):
             await interaction.response.send_message(f"❌ Ошибка: {e}", ephemeral=True)
 
 
+# ============================================================
+# ПАНЕЛЬ РАЦИЙ — !r200panel
+# ============================================================
 class RadioPanelView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -1297,6 +1300,22 @@ class RadioPanelView(discord.ui.View):
         if not await self._check_cooldown(interaction):
             return
         await interaction.response.send_modal(RadioModal("190", R190_CHANNEL_ID, "Рация 190Гц (анонимно)", anonymous=True))
+
+
+@bot.command(name='r200panel')
+@admin_check()
+async def r200panel_cmd(ctx):
+    """Создать статичную панель раций."""
+    emb = discord.Embed(
+        title="📻 Рации GoneX RP",
+        description=(
+            "Нажмите на кнопку ниже, чтобы отправить сообщение.\n\n"
+            "• **200 Гц** — Whitelist\n"
+            "• **190 Гц** — KANG"
+        ),
+        color=discord.Color.gold(),
+    )
+    await ctx.send(embed=emb, view=RadioPanelView())
 
 # ============================================================
 # АДМИН
